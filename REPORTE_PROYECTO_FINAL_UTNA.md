@@ -4,8 +4,16 @@
 **Asignatura:** Desarrollo de Aplicaciones Móviles  
 **Docente:** Gerardo Martínez Martínez  
 **Fecha de entrega:** Diciembre 2026  
-**Integrantes del equipo:** *(Completar con los nombres y matrículas de los integrantes antes de exportar a PDF)*  
 **Repositorio GitHub:** `https://github.com/2558000418-ops/DesarrolloMoviles`
+
+### Integrantes del Equipo y Distribución por Ramas
+
+| Parte | Integrante | Matrícula | Rama(s) asignada(s) | Responsabilidad / Módulo |
+| :--- | :--- | :--- | :--- | :--- |
+| **1** | **Cyn** | *(Completar)* | `dev/cyn-*` | Base del proyecto, flujo CRUD/Kanban en Compose y documentación general |
+| **2** | **Junior** | *(Completar)* | `dev/junior-room` | Persistencia local (Jetpack Room + DataStore), casos de prueba y documentación de datos |
+| **3** | **Araceli** | *(Completar)* | `dev/araceli-retrofit` | Cliente HTTP Retrofit 2 + Gson + OkHttp, manejo de errores/seguridad y pruebas de red |
+| **4** | **Erick Isaias** | `2558000418` | `feat/kairos-datos-red`, `feat/kairos-sensores-ui`, `feat/kairos-pruebas-evidencias` | 3 sensores físicos (acelerómetro, luz, proximidad), pruebas de sensores, evidencias e integración |
 
 ---
 
