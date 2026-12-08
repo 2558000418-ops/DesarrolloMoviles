@@ -1,6 +1,11 @@
 package com.example.todolist.ui.screens
 
+import com.example.todolist.ui.components.translatedUiString
+
 import com.example.todolist.ui.components.AutoTranslatedText
+import com.example.todolist.ui.components.AutoTranslatedTemplate
+import com.example.todolist.ui.components.formatTranslatedTemplate
+import com.example.todolist.ui.components.translatedUiTemplate
 
 import android.app.Activity
 import android.speech.RecognizerIntent
@@ -17,12 +22,15 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.EventRepeat
 import androidx.compose.material.icons.filled.LocalFireDepartment
@@ -32,7 +40,6 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.SelfImprovement
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.*
@@ -43,13 +50,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.example.todolist.model.BorderStyleMode
 import com.example.todolist.model.ColorblindMode
+import com.example.todolist.model.TaskPriority
 import com.example.todolist.model.TodoTask
 import com.example.todolist.model.UserAccount
+import com.example.todolist.model.calculateSmartScore
+import com.example.todolist.model.explainDailySuggestionReason
 import com.example.todolist.ui.components.TaskCardComponent
 import com.example.todolist.ui.components.UserAvatarComponent
 import com.example.todolist.ui.theme.AccentGreen
@@ -62,6 +77,7 @@ import com.example.todolist.util.ParsedSmartTask
 import com.example.todolist.util.VoiceAndShareHelper
 import com.example.todolist.util.localeForLanguageCode
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Composable
@@ -82,6 +98,11 @@ fun HomeSummaryTab(
     hasProAccess: Boolean = false,
     onRequestProPaywall: (String) -> Unit = {},
     onQuickCreateSmartTask: (ParsedSmartTask) -> Unit = {},
+    sharedTaskText: String? = null,
+    onSharedTaskConsumed: () -> Unit = {},
+    onScheduleTaskToday: (TodoTask) -> Unit = {},
+    focusQuickAdd: Boolean = false,
+    onQuickAddFocusConsumed: () -> Unit = {},
     onToggleZenMode: (Boolean) -> Unit = {},
     onRescheduleOverdueTasks: () -> Int = { 0 },
     onToggleTask: (TodoTask) -> Unit,
@@ -93,14 +114,40 @@ fun HomeSummaryTab(
     onOpenTopUserConfig: () -> Unit
 ) {
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val quickAddFocusRequester = remember { FocusRequester() }
+    val listState = rememberLazyListState()
     val activeTasks = tasks.filter { !it.isDeleted }
-    val today = remember { LocalDate.now() }
+    val today = remember { LocalDate.now(ZoneId.systemDefault()) }
     val todayIso = remember { today.toString() }
     var selectedDayIndex by remember { mutableIntStateOf(today.dayOfWeek.value - 1) }
     var showAllDays by remember { mutableStateOf(true) }
     var showReorderControls by remember { mutableStateOf(false) }
     var showAnalyticsPanel by remember { mutableStateOf(false) }
     var smartInputText by remember { mutableStateOf("") }
+    var pendingAmbiguousTask by remember { mutableStateOf<ParsedSmartTask?>(null) }
+    val dismissedSuggestionIds = remember { mutableStateListOf<Int>() }
+    val smartTaskEmptyTitle = translatedUiString("⚠️ Escribe o dicta al menos el título de la tarea")
+    val smartTaskCreatedTemplate = translatedUiTemplate("✨ Creada: '{0}' [{1} • {2} {3}]")
+    val liveParsedPreview = remember(smartInputText, today) {
+        if (smartInputText.isBlank()) null
+        else VoiceAndShareHelper.parseSmartTaskInput(smartInputText, referenceDate = today)
+    }
+
+    LaunchedEffect(sharedTaskText) {
+        sharedTaskText?.let {
+            smartInputText = it
+            onSharedTaskConsumed()
+        }
+    }
+    LaunchedEffect(focusQuickAdd) {
+        if (focusQuickAdd) {
+            runCatching { listState.animateScrollToItem(0) }
+            runCatching { quickAddFocusRequester.requestFocus() }
+            keyboardController?.show()
+            onQuickAddFocusConsumed()
+        }
+    }
 
     // Launcher para Dictado por Voz Nativo (SpeechToText)
     val speechRecognizerLauncher = rememberLauncherForActivityResult(
@@ -126,6 +173,17 @@ fun HomeSummaryTab(
     val overdueTasks = remember(activeTasks, todayIso) {
         activeTasks.filter { !it.isCompleted && it.dueDate.isNotBlank() && it.dueDate < todayIso }
     }
+    val suggestedTasks = remember(activeTasks, todayIso, dismissedSuggestionIds.toList()) {
+        activeTasks.asSequence()
+            .filter { !it.isCompleted && !it.isDeleted && it.id !in dismissedSuggestionIds }
+            .sortedWith(
+                compareByDescending<TodoTask> { calculateSmartScore(it, activeTasks, todayIso) }
+                    .thenBy { it.dueDate.ifBlank { "9999-12-31" } }
+                    .thenBy { it.sortOrder }
+            )
+            .take(3)
+            .toList()
+    }
 
     val visibleTasks = remember(activeTasks, showAllDays, selectedDayIndex, zenFocusMode) {
         val base = if (showAllDays) activeTasks else
@@ -146,6 +204,16 @@ fun HomeSummaryTab(
 
     val totalCount = activeTasks.size
     val completedCount = activeTasks.count { it.isCompleted }
+    val todayCompletedCount = remember(activeTasks, todayIso) {
+        activeTasks.count { it.isCompleted && (it.dueDate == todayIso || it.completedDate == todayIso) }
+    }
+    val todayPendingCount = remember(activeTasks, todayIso) {
+        activeTasks.count { !it.isCompleted && it.dueDate == todayIso }
+    }
+    val isDayCompletedCelebration = remember(todayCompletedCount, todayPendingCount, overdueTasks.size, totalCount, completedCount) {
+        (todayCompletedCount > 0 && todayPendingCount == 0 && overdueTasks.isEmpty()) ||
+            (totalCount > 0 && completedCount == totalCount)
+    }
     val totalFocusMinutes = remember(activeTasks) { activeTasks.sumOf { it.focusMinutes } }
     val xpPoints = completedCount * 25 + totalFocusMinutes * 2
     val userLevelTitle = when {
@@ -171,6 +239,7 @@ fun HomeSummaryTab(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 20.dp),
@@ -218,7 +287,7 @@ fun HomeSummaryTab(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Default.RecordVoiceOver,
-                                contentDescription = "Escuchar resumen del día",
+                                contentDescription = translatedUiString("Escuchar resumen del día"),
                                 tint = theme.primaryAccent,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -254,7 +323,7 @@ fun HomeSummaryTab(
                             Spacer(modifier = Modifier.width(6.dp))
                             Icon(
                                 imageVector = Icons.Default.Settings,
-                                contentDescription = "Usuario, Foto y Preferencias",
+                                contentDescription = translatedUiString("Usuario, Foto y Preferencias"),
                                 tint = theme.primaryAccent,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -308,7 +377,7 @@ fun HomeSummaryTab(
                             },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).focusRequester(quickAddFocusRequester),
                             colors = appTextFieldColors(
                                 theme = theme,
                                 accent = theme.primaryAccent,
@@ -339,14 +408,14 @@ fun HomeSummaryTab(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     Icons.Default.Mic,
-                                    contentDescription = "Dictar tarea por voz",
+                                    contentDescription = translatedUiString("Dictar tarea por voz"),
                                     tint = theme.primaryAccent,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
                         }
 
-                        // Botón Crear con Parser NLP
+                        // Botón Crear con Parser NLP y Confirmación de Ambigüedad
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = theme.primaryAccent,
@@ -356,28 +425,252 @@ fun HomeSummaryTab(
                                     if (smartInputText.isBlank()) {
                                         Toast.makeText(
                                             context,
-                                            "⚠️ Escribe o dicta al menos el título de la tarea",
+                                            smartTaskEmptyTitle,
                                             Toast.LENGTH_SHORT
                                         ).show()
                                     } else {
-                                        val parsed = VoiceAndShareHelper.parseSmartTaskInput(smartInputText)
-                                        onQuickCreateSmartTask(parsed)
-                                        smartInputText = ""
-                                        Toast.makeText(
-                                            context,
-                                            "✨ Creada: '${parsed.cleanTitle}' [${parsed.category} • ${parsed.dueDate} ${parsed.time}]",
-                                            Toast.LENGTH_LONG
-                                        ).show()
+                                        val parsed = VoiceAndShareHelper.parseSmartTaskInput(
+                                            rawText = smartInputText,
+                                            referenceDate = today
+                                        )
+                                        if (parsed.hasAmbiguity) {
+                                            pendingAmbiguousTask = parsed
+                                        } else {
+                                            onQuickCreateSmartTask(parsed)
+                                            smartInputText = ""
+                                            Toast.makeText(
+                                                context,
+                                                formatTranslatedTemplate(
+                                                    smartTaskCreatedTemplate,
+                                                    parsed.cleanTitle,
+                                                    parsed.category,
+                                                    parsed.dueDate,
+                                                    parsed.time
+                                                ),
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
                                     }
                                 }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    Icons.Default.Send,
-                                    contentDescription = "Crear tarea inteligente",
+                                    Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = translatedUiString("Crear tarea inteligente"),
                                     tint = Color.White,
                                     modifier = Modifier.size(20.dp)
                                 )
+                            }
+                        }
+                    }
+
+                    // Vista previa en vivo del parser NLP (permite revisar o ajustar antes de guardar)
+                    if (liveParsedPreview != null) {
+                        val prio = TaskPriority.fromLevel(liveParsedPreview.priority)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = theme.bgColor,
+                                border = cardBorder
+                            ) {
+                                Text(
+                                    text = "📝 ${liveParsedPreview.cleanTitle}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = theme.secondaryAccent
+                            ) {
+                                Text(
+                                    text = "#${translatedUiString(liveParsedPreview.category)} • ${prio.badgeSymbol} ${translatedUiString(prio.labelEs)} • 📅 ${liveParsedPreview.dueDate} ${liveParsedPreview.time}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = theme.primaryAccent,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            TextButton(
+                                onClick = { pendingAmbiguousTask = liveParsedPreview },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                AutoTranslatedText(
+                                    text = if (liveParsedPreview.hasAmbiguity) "⚠️ Revisar fecha/prioridad" else "Ajustar antes de crear",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (liveParsedPreview.hasAmbiguity) DangerRed else theme.primaryAccent
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isDayCompletedCelebration) {
+            item(key = "day-completed-celebration") {
+                Card(
+                    shape = RoundedCornerShape(theme.cornerRadiusDp.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = AccentGreen.copy(alpha = if (theme.isDark) 0.22f else 0.14f)
+                    ),
+                    border = BorderStroke(1.5.dp, AccentGreen),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = AccentGreen,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.EmojiEvents,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            AutoTranslatedText(
+                                text = "🎉 ¡Día Completado en Kairós!",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = theme.textPrimary
+                            )
+                            AutoTranslatedTemplate(
+                                "Terminaste tus objetivos de hoy ({0} completadas) • 🔥 Racha activa de {1} días",
+                                todayCompletedCount.coerceAtLeast(completedCount).toString(),
+                                streakDays.toString(),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AccentGreen
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (suggestedTasks.isNotEmpty() || dismissedSuggestionIds.isNotEmpty()) {
+            item(key = "today-smart-plan") {
+                Card(
+                    shape = RoundedCornerShape(theme.cornerRadiusDp.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.cardColor),
+                    border = cardBorder,
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                AutoTranslatedText(
+                                    text = "Tu enfoque de hoy",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = theme.textPrimary
+                                )
+                                AutoTranslatedText(
+                                    text = "Sugerencias por fecha, prioridad y tareas que desbloquean otras",
+                                    fontSize = 11.sp,
+                                    color = theme.textSecondary
+                                )
+                            }
+                            if (dismissedSuggestionIds.isNotEmpty()) {
+                                TextButton(
+                                    onClick = { dismissedSuggestionIds.clear() },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    AutoTranslatedText(
+                                        text = "Restaurar sugerencias",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = theme.primaryAccent
+                                    )
+                                }
+                            }
+                        }
+                        suggestedTasks.forEach { task ->
+                            val reason = explainDailySuggestionReason(task, activeTasks, todayIso)
+                            val spokenReason = translatedUiString(reason)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .heightIn(min = if (largeTouchTargets) 54.dp else 48.dp)
+                                    .clickable { onOpenDetail(task) }
+                                    .semantics { contentDescription = "${task.title}. $spokenReason" }
+                                    .padding(horizontal = 8.dp, vertical = if (largeTouchTargets) 10.dp else 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.EventRepeat,
+                                    contentDescription = null,
+                                    tint = theme.primaryAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = task.title,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = theme.textPrimary
+                                    )
+                                    AutoTranslatedText(
+                                        text = reason,
+                                        fontSize = 10.sp,
+                                        color = theme.textSecondary
+                                    )
+                                }
+                                if (task.dueDate != todayIso) {
+                                    TextButton(
+                                        onClick = { onScheduleTaskToday(task) },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        AutoTranslatedText(
+                                            text = "Planificar hoy",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = theme.primaryAccent
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { dismissedSuggestionIds.add(task.id) },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = translatedUiString("Omitir sugerencia por hoy"),
+                                        tint = theme.textSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -402,8 +695,9 @@ fun HomeSummaryTab(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "⚠️ Tienes ${overdueTasks.size} tarea(s) de días pasados sin completar",
+                            AutoTranslatedTemplate(
+                                "⚠️ Tienes {0} tarea(s) de días pasados sin completar",
+                                overdueTasks.size.toString(),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = DangerRed
@@ -462,13 +756,13 @@ fun HomeSummaryTab(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
-                            Text(
+                            AutoTranslatedText(
                                 text = if (zenFocusMode) "Modo Zen Activo" else "Modo Enfoque Zen",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = if (zenFocusMode) Color.White else theme.textPrimary
                             )
-                            Text(
+                            AutoTranslatedText(
                                 text = if (zenFocusMode) "Top 3 urgentes" else "Sin distracciones",
                                 fontSize = 10.sp,
                                 color = if (zenFocusMode) Color.White.copy(alpha = 0.85f) else theme.textSecondary
@@ -497,14 +791,14 @@ fun HomeSummaryTab(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
-                            Text(
-                                text = "🔥 Racha: $streakDays día(s)",
+                            AutoTranslatedTemplate(
+                                "🔥 Racha de {0} días", streakDays.toString(),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = if (showAnalyticsPanel) Color.White else theme.textPrimary
                             )
-                            Text(
-                                text = "$xpPoints XP • Mapa 90d",
+                            AutoTranslatedTemplate(
+                                "{0} puntos XP • Mapa de 90 días", xpPoints.toString(),
                                 fontSize = 10.sp,
                                 color = if (showAnalyticsPanel) Color.White.copy(alpha = 0.85f) else theme.primaryAccent
                             )
@@ -542,14 +836,15 @@ fun HomeSummaryTab(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column {
-                                    Text(
+                                    AutoTranslatedText(
                                         text = userLevelTitle,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = theme.textPrimary
                                     )
-                                    Text(
-                                        text = "$xpPoints Puntos XP • ⏱️ $totalFocusMinutes min de enfoque Pomodoro",
+                                    AutoTranslatedTemplate(
+                                        "{0} puntos XP • ⏱️ {1} min de enfoque Pomodoro",
+                                        xpPoints.toString(), totalFocusMinutes.toString(),
                                         fontSize = 11.sp,
                                         color = theme.textSecondary
                                     )
@@ -709,8 +1004,8 @@ fun HomeSummaryTab(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Text(
-                                            text = "$catName (${catTasks.size} tareas • $catDone listas)",
+                                            AutoTranslatedTemplate(
+                                                "{0} ({1} tareas • {2} listas)", catName, catTasks.size.toString(), catDone.toString(),
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = theme.textPrimary
@@ -823,7 +1118,7 @@ fun HomeSummaryTab(
                                 color = theme.secondaryAccent,
                                 shape = RoundedCornerShape(8.dp)
                             ) {
-                                Text(
+                                AutoTranslatedText(
                                     text = if (percentageInt == 100 && totalCount > 0)
                                         strings.allCompletedBadge
                                     else
@@ -868,7 +1163,7 @@ fun HomeSummaryTab(
             ) {
                 Text(
                     text = when {
-                        zenFocusMode -> "Top 3 Tareas Prioritarias"
+                        zenFocusMode -> translatedUiString("Top 3 Tareas Prioritarias")
                         showAllDays -> strings.yourPrivateTasks
                         else -> strings.tasksOfTheDay
                     },
@@ -882,7 +1177,7 @@ fun HomeSummaryTab(
                     IconButton(onClick = { showReorderControls = !showReorderControls }) {
                         Icon(
                             imageVector = Icons.Default.SwapVert,
-                            contentDescription = "Reordenar tareas",
+                            contentDescription = translatedUiString("Reordenar tareas"),
                             tint = if (showReorderControls) theme.primaryAccent else theme.textSecondary
                         )
                     }
@@ -958,5 +1253,156 @@ fun HomeSummaryTab(
                 )
             }
         }
+    }
+
+    // Diálogo de confirmación para capturas con fecha/prioridad ambigua o ajuste manual previo
+    pendingAmbiguousTask?.let { candidate ->
+        var confirmTitle by remember(candidate) { mutableStateOf(candidate.cleanTitle) }
+        var confirmCategory by remember(candidate) { mutableStateOf(candidate.category) }
+        var confirmPriority by remember(candidate) { mutableIntStateOf(candidate.priority) }
+        var confirmDate by remember(candidate) { mutableStateOf(candidate.dueDate) }
+        var confirmTime by remember(candidate) { mutableStateOf(candidate.time) }
+        var confirmAssignee by remember(candidate) { mutableStateOf(candidate.assignee) }
+
+        AlertDialog(
+            onDismissRequest = { pendingAmbiguousTask = null },
+            containerColor = theme.cardColor,
+            title = {
+                AutoTranslatedText(
+                    text = if (candidate.hasAmbiguity) "Confirmar fecha y prioridad detectadas" else "Revisar tarea antes de guardar",
+                    fontWeight = FontWeight.ExtraBold,
+                    color = theme.textPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (candidate.ambiguityReasons.isNotEmpty()) {
+                        candidate.ambiguityReasons.forEach { reason ->
+                            AutoTranslatedText(
+                                text = "⚠️ $reason",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AccentOrange
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = confirmTitle,
+                        onValueChange = { confirmTitle = it },
+                        label = { AutoTranslatedText("Título de la tarea", color = theme.textSecondary) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = appTextFieldColors(theme = theme, containerColor = theme.bgColor)
+                    )
+                    AutoTranslatedText(
+                        text = "Fecha límite:",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = theme.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val dateChoices = listOf(
+                            "Hoy" to today.toString(),
+                            "Mañana" to today.plusDays(1).toString(),
+                            "Pasado mañana" to today.plusDays(2).toString(),
+                            "Sin fecha" to ""
+                        )
+                        dateChoices.forEach { (label, isoValue) ->
+                            val selected = confirmDate == isoValue
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selected) theme.primaryAccent else theme.bgColor,
+                                border = cardBorder,
+                                modifier = Modifier.clickable { confirmDate = isoValue }
+                            ) {
+                                AutoTranslatedText(
+                                    text = label,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) Color.White else theme.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                    AutoTranslatedText(
+                        text = "Prioridad:",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = theme.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TaskPriority.entries.forEach { prio ->
+                            val selected = confirmPriority == prio.level
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selected) theme.primaryAccent else theme.bgColor,
+                                border = cardBorder,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { confirmPriority = prio.level }
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AutoTranslatedText(
+                                        text = "${prio.badgeSymbol} ${prio.labelEs}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) Color.White else theme.textPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val finalTask = candidate.copy(
+                            cleanTitle = confirmTitle.trim().ifEmpty { candidate.cleanTitle },
+                            category = confirmCategory,
+                            priority = confirmPriority,
+                            dueDate = confirmDate,
+                            time = confirmTime,
+                            assignee = confirmAssignee,
+                            isDateAmbiguous = false,
+                            isPriorityAmbiguous = false,
+                            ambiguityReasons = emptyList()
+                        )
+                        onQuickCreateSmartTask(finalTask)
+                        smartInputText = ""
+                        pendingAmbiguousTask = null
+                        Toast.makeText(
+                            context,
+                            formatTranslatedTemplate(
+                                smartTaskCreatedTemplate,
+                                finalTask.cleanTitle,
+                                finalTask.category,
+                                finalTask.dueDate.ifBlank { "Sin fecha" },
+                                finalTask.time
+                            ),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = theme.primaryAccent)
+                ) {
+                    AutoTranslatedText("Guardar tarea", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingAmbiguousTask = null }) {
+                    AutoTranslatedText("Cancelar", color = theme.textSecondary)
+                }
+            }
+        )
     }
 }

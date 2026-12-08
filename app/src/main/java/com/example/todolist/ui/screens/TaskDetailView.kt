@@ -1,6 +1,9 @@
 package com.example.todolist.ui.screens
 
+import com.example.todolist.ui.components.translatedUiString
+
 import com.example.todolist.ui.components.AutoTranslatedText
+import com.example.todolist.ui.components.AutoTranslatedTemplate
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
@@ -22,7 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
@@ -62,13 +65,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.todolist.model.ColorblindMode
+import com.example.todolist.model.BuiltInTaskCategories
 import com.example.todolist.model.SubtaskItem
 import com.example.todolist.model.TaskPriority
 import com.example.todolist.model.TaskRecurrence
 import com.example.todolist.model.TodoTask
 import com.example.todolist.model.deserializeSubtasks
+import com.example.todolist.model.parseAttachmentPaths
+import com.example.todolist.model.serializeAttachmentPaths
 import com.example.todolist.model.serializeSubtasks
 import com.example.todolist.ui.components.TaskColorSelector
+import com.example.todolist.ui.components.TaskNotesWithImagesEditor
+import com.example.todolist.ui.components.rememberCachedImageBitmap
 import com.example.todolist.ui.theme.AccentGreen
 import com.example.todolist.ui.theme.AccentOrange
 import com.example.todolist.ui.theme.AppThemePalette
@@ -94,6 +102,7 @@ enum class PomodoroPreset(val label: String, val minutes: Int) {
     DEEP_FOCUS_45("Enfoque 45m", 45)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TaskDetailView(
     theme: AppThemePalette,
@@ -130,6 +139,9 @@ fun TaskDetailView(
     onDuplicateTask: (TodoTask) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val savedChangesToast = translatedUiString("¡Cambios guardados en la tarea!")
+    val requiredTitleError = translatedUiString("⚠️ Debes escribir como mínimo el título de la tarea para guardar los cambios.")
+    val requiredTitleToast = translatedUiString("El título de la tarea es obligatorio")
 
     var editedTitle by remember(task.id) { mutableStateOf(task.title) }
     var editedDescription by remember(task.id) { mutableStateOf(task.description) }
@@ -154,13 +166,13 @@ fun TaskDetailView(
     }
     var showBlockerDialog by remember { mutableStateOf(false) }
 
-    val attachmentBitmap = remember(editedAttachmentPath) {
-        val path = editedAttachmentPath
-        if (!path.isNullOrBlank()) {
-            val file = File(path)
-            if (file.exists()) BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() else null
-        } else null
+    val currentAttachmentList = remember(editedAttachmentPath) {
+        parseAttachmentPaths(editedAttachmentPath)
     }
+    val attachmentBitmap = rememberCachedImageBitmap(
+        imagePath = currentAttachmentList.firstOrNull(),
+        maxDimensionPx = 960
+    )
 
     val attachmentPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -168,11 +180,12 @@ fun TaskDetailView(
         if (uri != null) {
             val savedPath = saveTaskAttachmentImage(context, uri, task.id)
             if (savedPath != null) {
-                editedAttachmentPath = savedPath
-                onUpdateAttachment(savedPath)
+                val combined = serializeAttachmentPaths(currentAttachmentList + savedPath)
+                editedAttachmentPath = combined
+                onUpdateAttachment(combined)
                 Toast.makeText(
                     context,
-                    "📷 Foto adjuntada a la tarea correctamente",
+                    "📷 Foto adjuntada a las notas de la tarea",
                     Toast.LENGTH_SHORT
                 ).show()
             }
@@ -218,14 +231,12 @@ fun TaskDetailView(
     val colorName = taskColorName(editedColorHex)
     val priorityEnum = TaskPriority.fromLevel(editedPriority)
 
-    val allCategories = listOf(
-        "Universidad",
-        "Proyecto",
-        "Personal",
-        "Trabajo",
-        "Salud",
-        "Urgente"
-    )
+    val allCategories = BuiltInTaskCategories
+    val displayedEditedCategory = if (editedCategory in BuiltInTaskCategories) {
+        translatedUiString(editedCategory)
+    } else {
+        editedCategory
+    }
 
     fun syncSubtasksToDb() {
         val serialized = serializeSubtasks(subtasksList)
@@ -261,8 +272,8 @@ fun TaskDetailView(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        Icons.Default.ArrowBack,
-                        contentDescription = "Volver",
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = translatedUiString("Volver"),
                         tint = theme.textPrimary
                     )
                 }
@@ -274,8 +285,10 @@ fun TaskDetailView(
                     fontWeight = FontWeight.ExtraBold,
                     color = theme.textPrimary
                 )
-                Text(
-                    text = "ID #${task.id} • Enfoque: ${task.focusMinutes} min",
+                AutoTranslatedTemplate(
+                    "ID #{0} • Enfoque: {1} min",
+                    task.id.toString(),
+                    task.focusMinutes.toString(),
                     fontSize = 11.sp,
                     color = activeAccent,
                     fontWeight = FontWeight.SemiBold
@@ -300,7 +313,7 @@ fun TaskDetailView(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             Icons.Default.RecordVoiceOver,
-                            contentDescription = "Leer en voz alta",
+                            contentDescription = translatedUiString("Leer en voz alta"),
                             tint = theme.primaryAccent,
                             modifier = Modifier.size(18.dp)
                         )
@@ -331,7 +344,7 @@ fun TaskDetailView(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             Icons.Default.Share,
-                            contentDescription = "Compartir tarea",
+                            contentDescription = translatedUiString("Compartir tarea"),
                             tint = theme.primaryAccent,
                             modifier = Modifier.size(18.dp)
                         )
@@ -349,7 +362,7 @@ fun TaskDetailView(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             Icons.Default.PushPin,
-                            contentDescription = "Fijar arriba",
+                            contentDescription = translatedUiString("Fijar arriba"),
                             tint = if (editedPinned) Color.White else theme.textSecondary,
                             modifier = Modifier.size(19.dp)
                         )
@@ -386,7 +399,7 @@ fun TaskDetailView(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             Icons.Default.ContentCopy,
-                            contentDescription = "Duplicar tarea",
+                            contentDescription = translatedUiString("Duplicar tarea"),
                             tint = theme.primaryAccent,
                             modifier = Modifier.size(19.dp)
                         )
@@ -410,7 +423,7 @@ fun TaskDetailView(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             Icons.Default.Delete,
-                            contentDescription = "Enviar a Papelera",
+                            contentDescription = translatedUiString("Enviar a Papelera"),
                             tint = DangerRed,
                             modifier = Modifier.size(20.dp)
                         )
@@ -448,7 +461,7 @@ fun TaskDetailView(
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text(
-                                    text = "$colorSymbol $editedCategory",
+                                    text = "$colorSymbol $displayedEditedCategory",
                                     color = Color.White,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 11.sp,
@@ -459,7 +472,7 @@ fun TaskDetailView(
                                 color = Color.White.copy(alpha = 0.22f),
                                 shape = RoundedCornerShape(8.dp)
                             ) {
-                                Text(
+                                AutoTranslatedText(
                                     text = "${priorityEnum.badgeSymbol} ${priorityEnum.labelEs}",
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
@@ -473,7 +486,7 @@ fun TaskDetailView(
                             color = if (task.isCompleted) AccentGreen else AccentOrange,
                             shape = RoundedCornerShape(8.dp)
                         ) {
-                            Text(
+                            AutoTranslatedText(
                                 text = if (task.isCompleted) "✓ Completada" else "⏳ Pendiente",
                                 color = Color.White,
                                 fontWeight = FontWeight.ExtraBold,
@@ -486,14 +499,17 @@ fun TaskDetailView(
 
                 Column(modifier = Modifier.padding(18.dp)) {
                     Text(
-                        text = editedTitle.ifBlank { "Sin título" },
+                        text = editedTitle.ifBlank { translatedUiString("Sin título") },
                         fontSize = 22.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = theme.textPrimary
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "${formatTaskDate(editedDate, languageCode)} • $editedTime • Color: $colorName",
+                    AutoTranslatedTemplate(
+                        "{0} • {1} • Color: {2}",
+                        formatTaskDate(editedDate, languageCode),
+                        editedTime,
+                        translatedUiString(colorName),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = activeAccent
@@ -557,7 +573,7 @@ fun TaskDetailView(
                                 modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
+                                AutoTranslatedText(
                                     text = statusLabel,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
@@ -603,21 +619,23 @@ fun TaskDetailView(
                                 fontWeight = FontWeight.Bold,
                                 color = theme.textPrimary
                             )
-                            Text(
-                                text = if (currentBlockerTask != null) {
+                            if (currentBlockerTask != null) {
+                                AutoTranslatedTemplate(
                                     if (currentBlockerTask.isCompleted)
-                                        "✓ Requisito cumplido: ${currentBlockerTask.title}"
+                                        "✓ Requisito cumplido: {0}"
                                     else
-                                        "🔒 Bloqueada hasta completar: ${currentBlockerTask.title}"
-                                } else {
-                                    "Sin bloqueos (puede completarse en cualquier momento)"
-                                },
-                                fontSize = 11.sp,
-                                color = if (currentBlockerTask != null && !currentBlockerTask.isCompleted)
-                                    DangerRed
-                                else
-                                    theme.textSecondary
-                            )
+                                        "🔒 Bloqueada hasta completar: {0}",
+                                    currentBlockerTask.title,
+                                    fontSize = 11.sp,
+                                    color = if (!currentBlockerTask.isCompleted) DangerRed else theme.textSecondary
+                                )
+                            } else {
+                                AutoTranslatedText(
+                                    text = "Sin bloqueos (puede completarse en cualquier momento)",
+                                    fontSize = 11.sp,
+                                    color = theme.textSecondary
+                                )
+                            }
                         }
                     }
 
@@ -643,7 +661,7 @@ fun TaskDetailView(
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            Text(
+                            AutoTranslatedText(
                                 text = if (hasProAccess) "Elegir requisito" else "Requisito ⭐",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
@@ -690,14 +708,20 @@ fun TaskDetailView(
                                 fontWeight = FontWeight.ExtraBold,
                                 color = theme.textPrimary
                             )
-                            Text(
-                                text = if (hasProAccess)
-                                    "Adjuntos fotográficos ilimitados (Pro activo)"
-                                else
-                                    "Plan Gratis: ${tasksWithPhotosCount.coerceAtMost(2)}/2 tareas con foto adjunta",
-                                fontSize = 11.sp,
-                                color = theme.textSecondary
-                            )
+                            if (hasProAccess) {
+                                AutoTranslatedText(
+                                    text = "Adjuntos fotográficos ilimitados (Pro activo)",
+                                    fontSize = 11.sp,
+                                    color = theme.textSecondary
+                                )
+                            } else {
+                                AutoTranslatedTemplate(
+                                    "Plan Gratis: {0}/2 tareas con foto adjunta",
+                                    tasksWithPhotosCount.coerceAtMost(2).toString(),
+                                    fontSize = 11.sp,
+                                    color = theme.textSecondary
+                                )
+                            }
                         }
                     }
 
@@ -726,7 +750,7 @@ fun TaskDetailView(
                         ) {
                             Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(5.dp))
-                            Text(
+                            AutoTranslatedText(
                                 text = if (editedAttachmentPath.isNullOrBlank()) "Adjuntar Foto" else "Cambiar Foto",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
@@ -738,7 +762,7 @@ fun TaskDetailView(
                 if (attachmentBitmap != null) {
                     Image(
                         bitmap = attachmentBitmap,
-                        contentDescription = "Evidencia adjunta",
+                        contentDescription = translatedUiString("Evidencia adjunta"),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -780,8 +804,8 @@ fun TaskDetailView(
                                 fontWeight = FontWeight.ExtraBold,
                                 color = theme.textPrimary
                             )
-                            Text(
-                                text = "Acumulado en esta tarea: ${task.focusMinutes} minutos",
+                AutoTranslatedTemplate(
+                    "Acumulado en esta tarea: {0} minutos", task.focusMinutes.toString(),
                                 fontSize = 12.sp,
                                 color = theme.textSecondary
                             )
@@ -812,7 +836,7 @@ fun TaskDetailView(
                                 modifier = Modifier.padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
+                                AutoTranslatedText(
                                     text = preset.label,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
@@ -847,7 +871,7 @@ fun TaskDetailView(
                             tint = Color.White
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(
+                        AutoTranslatedText(
                             text = if (isTimerRunning) "Pausar" else "Iniciar",
                             color = Color.White,
                             fontWeight = FontWeight.Bold
@@ -882,7 +906,7 @@ fun TaskDetailView(
                             },
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Text("+$minsToSave min", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            AutoTranslatedTemplate("+{0} min", minsToSave.toString(), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -914,8 +938,8 @@ fun TaskDetailView(
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Subtareas ($doneCount/${subtasksList.size})",
+                AutoTranslatedTemplate(
+                    "Subtareas ({0}/{1})", doneCount.toString(), subtasksList.size.toString(),
                             fontSize = 16.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = theme.textPrimary
@@ -985,7 +1009,7 @@ fun TaskDetailView(
                             ) {
                                 Icon(
                                     Icons.Default.Close,
-                                    contentDescription = "Quitar subtarea",
+                                    contentDescription = translatedUiString("Quitar subtarea"),
                                     tint = theme.textSecondary,
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -1096,7 +1120,7 @@ fun TaskDetailView(
                         border = BorderStroke(1.dp, DangerRed),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
+                        AutoTranslatedText(
                             text = titleErrorMsg,
                             color = DangerRed,
                             fontSize = 12.sp,
@@ -1106,19 +1130,20 @@ fun TaskDetailView(
                     }
                 }
 
-                OutlinedTextField(
-                    value = editedDescription,
-                    onValueChange = { editedDescription = it },
-                    label = { AutoTranslatedText("Notas, pasos o descripción detallada", color = theme.textSecondary) },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 100.dp),
-                    colors = appTextFieldColors(
-                        theme = theme,
-                        accent = activeAccent,
-                        containerColor = theme.bgColor
-                    )
+                TaskNotesWithImagesEditor(
+                    theme = theme,
+                    accentColor = activeAccent,
+                    description = editedDescription,
+                    onDescriptionChange = { editedDescription = it },
+                    attachmentImagePath = editedAttachmentPath,
+                    onAttachmentPathChange = { updatedPath ->
+                        editedAttachmentPath = updatedPath
+                        onUpdateAttachment(updatedPath)
+                    },
+                    taskIdSeed = task.id,
+                    label = "Notas, pasos o descripción detallada (con imágenes)",
+                    placeholder = "Escribe tus notas o instrucciones y adjunta imágenes para esta actividad...",
+                    minTextHeightDp = 104
                 )
 
                 AutoTranslatedText(text = "Categoría de la tarea",
@@ -1127,14 +1152,15 @@ fun TaskDetailView(
                     color = theme.textSecondary
                 )
 
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     allCategories.forEach { cat ->
                         val selected = editedCategory == cat
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(18.dp),
                             color = if (selected) activeAccent else theme.bgColor,
                             border = BorderStroke(
                                 1.dp,
@@ -1142,12 +1168,13 @@ fun TaskDetailView(
                             ),
                             modifier = Modifier.clickable { editedCategory = cat }
                         ) {
-                            Text(
+                            AutoTranslatedText(
                                 text = cat,
                                 color = if (selected) Color.White else theme.textPrimary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
                             )
                         }
                     }
@@ -1206,7 +1233,7 @@ fun TaskDetailView(
                                     color = if (selected) Color.White else pColor,
                                     fontWeight = FontWeight.ExtraBold
                                 )
-                                Text(
+                                AutoTranslatedText(
                                     text = prio.labelEs,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
@@ -1244,7 +1271,7 @@ fun TaskDetailView(
                             border = BorderStroke(1.dp, if (selected) activeAccent else theme.surfaceBorder),
                             modifier = Modifier.clickable { editedRecurrence = rec.code }
                         ) {
-                            Text(
+                            AutoTranslatedText(
                                 text = rec.labelEs,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1461,7 +1488,7 @@ fun TaskDetailView(
                             ),
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
                         ) {
-                            Text(
+                            AutoTranslatedText(
                                 text = label,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1499,8 +1526,10 @@ fun TaskDetailView(
                     )
                 }
 
-                Text(
-                    text = "Este color e icono ($colorSymbol $colorName) identificará tu tarea en la lista y debajo del día en el Calendario.",
+                AutoTranslatedTemplate(
+                    "Este color e icono ({0} {1}) identificará tu tarea en la lista y debajo del día en el Calendario.",
+                    colorSymbol,
+                    colorName,
                     fontSize = 12.sp,
                     color = theme.textSecondary
                 )
@@ -1557,15 +1586,15 @@ fun TaskDetailView(
                     }
                     Toast.makeText(
                         context,
-                        "¡Cambios guardados en la tarea!",
+                        savedChangesToast,
                         Toast.LENGTH_SHORT
                     ).show()
                     onBack()
                 } else {
-                    titleErrorMsg = "⚠️ Debes escribir como mínimo el título de la tarea para guardar los cambios."
+                    titleErrorMsg = requiredTitleError
                     Toast.makeText(
                         context,
-                        "El título de la tarea es obligatorio",
+                        requiredTitleToast,
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -1615,7 +1644,7 @@ fun TaskDetailView(
                 tint = if (task.isCompleted) AccentGreen else theme.primaryAccent
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text(
+            AutoTranslatedText(
                 text = if (task.isCompleted)
                     "Tarea Completada (Toca para reabrir como Pendiente)"
                 else
@@ -1645,8 +1674,9 @@ fun TaskDetailView(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Elige qué tarea debe completarse primero antes de poder finalizar '${editedTitle}':",
+                    AutoTranslatedTemplate(
+                        "Elige qué tarea debe completarse primero antes de poder finalizar '{0}':",
+                        editedTitle,
                         fontSize = 12.sp,
                         color = theme.textSecondary
                     )
@@ -1691,7 +1721,7 @@ fun TaskDetailView(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        Text(
+                                        AutoTranslatedText(
                                             text = if (candidate.isCompleted) "✓ Lista" else "⏳ Pendiente",
                                             fontSize = 10.sp,
                                             color = if (isChosen) Color.White else theme.textSecondary
