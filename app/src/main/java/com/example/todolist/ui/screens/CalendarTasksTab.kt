@@ -1,6 +1,9 @@
 package com.example.todolist.ui.screens
 
+import com.example.todolist.ui.components.translatedUiString
+
 import com.example.todolist.ui.components.AutoTranslatedText
+import com.example.todolist.ui.components.AutoTranslatedTemplate
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -32,6 +35,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.todolist.model.AppLanguage
 import com.example.todolist.model.ColorblindMode
 import com.example.todolist.model.TodoTask
 import com.example.todolist.ui.components.TaskCardComponent
@@ -174,7 +178,7 @@ fun CalendarTasksTab(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     Icons.Default.ChevronLeft,
-                                    contentDescription = "Mes anterior",
+                                    contentDescription = translatedUiString("Mes anterior"),
                                     tint = theme.primaryAccent
                                 )
                             }
@@ -189,8 +193,9 @@ fun CalendarTasksTab(
                                 fontWeight = FontWeight.ExtraBold,
                                 color = theme.textPrimary
                             )
-                            Text(
-                                text = "$monthTasksCount pendientes · $monthCompletedCount completadas este mes",
+                            AutoTranslatedTemplate(
+                                "{0} pendientes · {1} completadas este mes",
+                                monthTasksCount.toString(), monthCompletedCount.toString(),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = theme.primaryAccent
@@ -211,7 +216,7 @@ fun CalendarTasksTab(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     Icons.Default.ChevronRight,
-                                    contentDescription = "Mes siguiente",
+                                    contentDescription = translatedUiString("Mes siguiente"),
                                     tint = theme.primaryAccent
                                 )
                             }
@@ -227,7 +232,7 @@ fun CalendarTasksTab(
                             .background(theme.bgColor)
                             .padding(vertical = 8.dp)
                     ) {
-                        listOf("LUN", "MAR", "MIÉ", "JUE", "VIE", "SÁB", "DOM").forEach { label ->
+                        weekdayHeadersForLanguage(strings.language).forEach { label ->
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                 Text(
                                     text = label,
@@ -484,7 +489,7 @@ fun CalendarTasksTab(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     Icons.Default.Share,
-                                    contentDescription = "Compartir agenda del día",
+                                    contentDescription = translatedUiString("Compartir agenda del día"),
                                     tint = theme.primaryAccent,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -671,14 +676,14 @@ fun CalendarTasksTab(
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Tareas sin fecha asignada (${unscheduled.size})",
+                                AutoTranslatedTemplate(
+                                    "Tareas sin fecha asignada ({0})", unscheduled.size.toString(),
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp,
                                     color = theme.textPrimary
                                 )
                             }
-                            Text(
+                            AutoTranslatedText(
                                 text = if (showUnscheduled) "Ocultar" else "Mostrar",
                                 color = theme.primaryAccent,
                                 fontWeight = FontWeight.Bold,
@@ -714,7 +719,7 @@ fun CalendarTasksTab(
                                             modifier = Modifier.size(14.dp)
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Asignar al día ${selectedDate.dayOfMonth}", fontSize = 11.sp)
+                                AutoTranslatedTemplate("Asignar al día {0}", selectedDate.dayOfMonth.toString(), fontSize = 11.sp)
                                     }
                                 }
                             }
@@ -724,4 +729,31 @@ fun CalendarTasksTab(
             }
         }
     }
+}
+
+internal fun weekdayHeadersForLanguage(language: AppLanguage): List<String> = when (language) {
+    AppLanguage.ES -> listOf("LUN", "MAR", "MIÉ", "JUE", "VIE", "SÁB", "DOM")
+    AppLanguage.EN -> listOf("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
+    AppLanguage.FR -> listOf("LUN", "MAR", "MER", "JEU", "VEN", "SAM", "DIM")
+    AppLanguage.PT -> listOf("SEG", "TER", "QUA", "QUI", "SEX", "SÁB", "DOM")
+    AppLanguage.DE -> listOf("MO", "DI", "MI", "DO", "FR", "SA", "SO")
+    AppLanguage.IT -> listOf("LUN", "MAR", "MER", "GIO", "VEN", "SAB", "DOM")
+    AppLanguage.ZH_CN -> listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+    AppLanguage.ZH_TW -> listOf("週一", "週二", "週三", "週四", "週五", "週六", "週日")
+    AppLanguage.JA -> listOf("月", "火", "水", "木", "金", "土", "日")
+    AppLanguage.KO -> listOf("월", "화", "수", "목", "금", "토", "일")
+    AppLanguage.RU -> listOf("ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС")
+    AppLanguage.AR -> listOf("إثن", "ثلا", "أرب", "خمي", "جمع", "سبت", "أحد")
+    AppLanguage.HI -> listOf("सोम", "मंगल", "बुध", "गुरु", "शुक्र", "शनि", "रवि")
+    AppLanguage.TR -> listOf("PZT", "SAL", "ÇAR", "PER", "CUM", "CMT", "PAZ")
+    AppLanguage.NL -> listOf("MA", "DI", "WO", "DO", "VR", "ZA", "ZO")
+    AppLanguage.PL -> listOf("PON", "WT", "ŚR", "CZW", "PT", "SOB", "NIE")
+    AppLanguage.SV -> listOf("MÅN", "TIS", "ONS", "TOR", "FRE", "LÖR", "SÖN")
+    AppLanguage.EL -> listOf("ΔΕΥ", "ΤΡΙ", "ΤΕΤ", "ΠΕΜ", "ΠΑΡ", "ΣΑΒ", "ΚΥΡ")
+    AppLanguage.HE -> listOf("ב׳", "ג׳", "ד׳", "ה׳", "ו׳", "ש׳", "א׳")
+    AppLanguage.VI -> listOf("T2", "T3", "T4", "T5", "T6", "T7", "CN")
+    AppLanguage.TH -> listOf("จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส.", "อา.")
+    AppLanguage.ID -> listOf("SEN", "SEL", "RAB", "KAM", "JUM", "SAB", "MIN")
+    AppLanguage.UK -> listOf("ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "НД")
+    AppLanguage.CA -> listOf("DL", "DT", "DC", "DJ", "DV", "DS", "DG")
 }

@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Política de Privacidad — Kairós: To-Do List y Agenda</title>
+    <style>
+        :root {
+            --bg: #070B19;
+            --card: #11182E;
+            --accent: #6366F1;
+            --cyan: #06B6D4;
+            --text: #F8FAFC;
+            --muted: #94A3B8;
+            --border: rgba(99, 102, 241, 0.35);
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: radial-gradient(circle at top right, #1E1B4B, var(--bg) 60%);
+            color: var(--text);
+            line-height: 1.65;
+            padding: 32px 16px;
+        }
+        .container {
+            max-width: 780px;
+            margin: 0 auto;
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 22px;
+            padding: 32px 28px;
+            box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+        }
+        .badge {
+            display: inline-block;
+            background: rgba(99, 102, 241, 0.16);
+            border: 1px solid var(--border);
+            color: #A5B4FC;
+            font-weight: 700;
+            font-size: 12px;
+            letter-spacing: 1px;
+            padding: 6px 14px;
+            border-radius: 999px;
+            margin-bottom: 12px;
+        }
+        h1 { margin: 0 0 8px 0; font-size: 28px; }
+        h2 { color: #A5B4FC; font-size: 19px; margin-top: 28px; }
+        p, li { color: var(--muted); font-size: 15px; }
+        strong { color: var(--text); }
+        code {
+            background: rgba(255, 255, 255, 0.08);
+            padding: 2px 6px;
+            border-radius: 6px;
+            color: #67E8F9;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <span class="badge">✨ KAIRÓS • AGENDA &amp; FOCUS</span>
+        <h1>Política de Privacidad</h1>
+        <p><strong>Aplicación:</strong> Kairós: To-Do List y Agenda (<code>com.kairos.agenda</code>)<br />
+        <strong>Última actualización:</strong> Noviembre 2026</p>
+
+        <h2>1. Privacidad por Diseño (Offline-First)</h2>
+        <p><strong>Kairós</strong> almacena tus tareas, notas, imágenes adjuntas, subtareas, historial Pomodoro y paletas de colores directamente en la memoria interna privada de tu dispositivo Android (SQLite y Jetpack DataStore).</p>
+
+        <h2>2. Datos Procesados</h2>
+        <ul>
+            <li><strong>Perfiles y Credenciales Locales:</strong> Las contraseñas y códigos PIN se protegen con hash criptográfico (<code>PBKDF2WithHmacSHA256</code>) y nunca se almacenan en texto plano.</li>
+            <li><strong>Imágenes en Notas y Avatar:</strong> Solo se procesan las imágenes que seleccionas explícitamente desde el selector de archivos de Android, guardando una copia local en el directorio privado de la aplicación.</li>
+            <li><strong>Vinculación con Google (Opcional):</strong> Si eliges continuar con Google, se utiliza únicamente el correo de tu cuenta seleccionada para vincular tu perfil y facilitar el respaldo de tus tareas.</li>
+            <li><strong>Sincronización HTTPS (Opcional):</strong> Si conectas un servidor de respaldo en la nube, toda la comunicación viaja cifrada por HTTPS y el token se resguarda con Android Keystore (<code>AES/GCM/NoPadding</code>).</li>
+        </ul>
+
+        <h2>3. Sin Publicidad ni Venta de Datos</h2>
+        <p>Kairós no incluye anuncios, no utiliza rastreadores publicitarios y no vende ni comparte tu información con terceros.</p>
+
+        <h2>4. Eliminación de Cuenta y Datos</h2>
+        <p>Puedes borrar tareas individuales, vaciar la papelera o eliminar tu perfil local y tu cuenta remota sincronizada en cualquier momento desde la sección <strong>Configuración → Cuenta y Respaldo</strong> dentro de la aplicación.</p>
+    </div>
+</body>
+</html>

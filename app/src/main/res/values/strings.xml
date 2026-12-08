@@ -1,3 +1,16 @@
 <resources>
-    <string name="app_name">ToDoList</string>
+    <string name="app_name">Kairós</string>
+    <string name="widget_today_label">Kairós • Agenda de Hoy (Píldoras)</string>
+    <string name="widget_today_description">Tarjetas redondeadas de color con tus tareas del día y tu paleta activa</string>
+    <string name="widget_today_title">Enfoque de hoy</string>
+    <string name="widget_today_empty">No hay tareas pendientes</string>
+    <string name="widget_open_today">Ir a Hoy</string>
+    <string name="widget_open_all_tasks">Mis Tareas</string>
+    <string name="widget_new_task">Nueva tarea</string>
+    <string name="widget_calendar_label">Kairós • Calendario Mensual Visual</string>
+    <string name="widget_calendar_title">Calendario Mensual</string>
+    <string name="widget_calendar_description">Cuadrícula mensual interactiva con píldoras de color por día y tu paleta activa</string>
+    <string name="widget_focus_label">Kairós • Enfoque y Racha Compacto</string>
+    <string name="widget_focus_title">Tu Enfoque #1</string>
+    <string name="widget_focus_description">Widget compacto con tu tarea prioritaria explicada, racha activa y paleta personalizada</string>
 </resources>

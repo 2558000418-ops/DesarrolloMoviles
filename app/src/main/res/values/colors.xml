@@ -2,4 +2,10 @@
 <resources>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <color name="widget_bg">#FFF8FAFC</color>
+    <color name="widget_text_primary">#FF0F172A</color>
+    <color name="widget_text_secondary">#FF334155</color>
+    <color name="widget_accent">#FF1D4ED8</color>
+    <color name="widget_button_bg">#FF1E40AF</color>
+    <color name="widget_button_text">#FFFFFFFF</color>
 </resources>

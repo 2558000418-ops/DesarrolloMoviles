@@ -29,13 +29,19 @@ data class AppThemePalette(
     val surfaceBorder: Color,
     val borderStyle: BorderStyleMode = BorderStyleMode.SUBTLE,
     val cornerRadiusDp: Int = 18,
-    val spacingDp: Int = 14
-)
+    val spacingDp: Int = 14,
+    val familyId: String = "classic",
+    val familyLabel: String = "Clásica",
+    val variantIndex: Int = id
+) {
+    val isCrystalline: Boolean
+        get() = familyId.startsWith("crystal")
+}
 
 /**
- * 10 Paletas de Color optimizadas.
+ * 100 combinaciones: cinco familias con diez acentos en modo claro y oscuro.
  */
-val AvailableThemes = listOf(
+private val ExistingClassicThemes = listOf(
     // --- 5 COMBINACIONES CON BLANCO PURO (MODO CLARO: IDs 0..4) ---
     AppThemePalette(
         id = 0,
@@ -159,7 +165,181 @@ val AvailableThemes = listOf(
         textSecondary = Color(0xFFCBD5E1),
         surfaceBorder = Color(0xFF78350F)
     )
+).map { palette ->
+    val variantIndex = when (palette.id) {
+        5 -> 4 // Carmín
+        6 -> 0 // Morado
+        7 -> 1 // Azul
+        8 -> 2 // Esmeralda
+        9 -> 3 // Bronce / terracota
+        else -> palette.id
+    }
+    palette.copy(
+        familyId = "classic",
+        familyLabel = "Clásica",
+        variantIndex = variantIndex
+    )
+}
+
+private data class ThemeColorVariant(
+    val index: Int,
+    val name: String,
+    val lightAccent: Color,
+    val lightSecondary: Color,
+    val darkAccent: Color,
+    val darkSecondary: Color
 )
+
+private data class ThemeFamilyStyle(
+    val id: String,
+    val label: String,
+    val lightBackground: Color,
+    val lightCard: Color,
+    val lightText: Color,
+    val lightSecondaryText: Color,
+    val lightBorder: Color,
+    val darkBackground: Color,
+    val darkCard: Color,
+    val darkText: Color,
+    val darkSecondaryText: Color,
+    val darkBorder: Color
+)
+
+private val ThemeColorVariants = listOf(
+    ThemeColorVariant(0, "Morado", Color(0xFF4C1D95), Color(0xFFEDE9FE), Color(0xFF7E22CE), Color(0xFF270E4F)),
+    ThemeColorVariant(1, "Azul Marino", Color(0xFF1E3A8A), Color(0xFFDBEAFE), Color(0xFF1D4ED8), Color(0xFF15275E)),
+    ThemeColorVariant(2, "Esmeralda", Color(0xFF065F46), Color(0xFFD1FAE5), Color(0xFF047857), Color(0xFF053326)),
+    ThemeColorVariant(3, "Terracota", Color(0xFF9A3412), Color(0xFFFFEDD5), Color(0xFFB45309), Color(0xFF361604)),
+    ThemeColorVariant(4, "Carmín", Color(0xFF9F1239), Color(0xFFFFE4E6), Color(0xFFBE123C), Color(0xFF3B0718)),
+    ThemeColorVariant(5, "Turquesa", Color(0xFF0E7490), Color(0xFFCFFAFE), Color(0xFF0891B2), Color(0xFF083344)),
+    ThemeColorVariant(6, "Ámbar", Color(0xFFA16207), Color(0xFFFEF3C7), Color(0xFFD97706), Color(0xFF3F1D0B)),
+    ThemeColorVariant(7, "Índigo", Color(0xFF4338CA), Color(0xFFE0E7FF), Color(0xFF6366F1), Color(0xFF1E1B4B)),
+    ThemeColorVariant(8, "Rosa", Color(0xFFBE185D), Color(0xFFFCE7F3), Color(0xFFDB2777), Color(0xFF500724)),
+    ThemeColorVariant(9, "Grafito", Color(0xFF475569), Color(0xFFE2E8F0), Color(0xFF94A3B8), Color(0xFF1E293B))
+)
+
+private val ThemeFamilies = listOf(
+    ThemeFamilyStyle(
+        id = "classic", label = "Clásica", lightBackground = Color(0xFFFFFFFF), lightCard = Color(0xFFFFFFFF),
+        lightText = Color(0xFF0F172A), lightSecondaryText = Color(0xFF475569), lightBorder = Color(0xFFCBD5E1),
+        darkBackground = Color(0xFF050507), darkCard = Color(0xFF0F0D12), darkText = Color(0xFFFFFFFF),
+        darkSecondaryText = Color(0xFFCBD5E1), darkBorder = Color(0xFF334155)
+    ),
+    ThemeFamilyStyle(
+        id = "ocean", label = "Océano", lightBackground = Color(0xFFF0F7FC), lightCard = Color(0xFFFBFDFF),
+        lightText = Color(0xFF0C1B28), lightSecondaryText = Color(0xFF405367), lightBorder = Color(0xFFB6D2E5),
+        darkBackground = Color(0xFF06111B), darkCard = Color(0xFF0C1B28), darkText = Color(0xFFF5FAFF),
+        darkSecondaryText = Color(0xFFBACBDD), darkBorder = Color(0xFF1B4660)
+    ),
+    ThemeFamilyStyle(
+        id = "forest", label = "Bosque", lightBackground = Color(0xFFF3F8F2), lightCard = Color(0xFFFCFEFB),
+        lightText = Color(0xFF152418), lightSecondaryText = Color(0xFF4A5D4D), lightBorder = Color(0xFFC5D7C6),
+        darkBackground = Color(0xFF07110B), darkCard = Color(0xFF101C13), darkText = Color(0xFFF4FBF4),
+        darkSecondaryText = Color(0xFFB9CBB9), darkBorder = Color(0xFF294231)
+    ),
+    ThemeFamilyStyle(
+        id = "sunset", label = "Atardecer", lightBackground = Color(0xFFFFF7F1), lightCard = Color(0xFFFFFCFA),
+        lightText = Color(0xFF28150E), lightSecondaryText = Color(0xFF665147), lightBorder = Color(0xFFE9CBB9),
+        darkBackground = Color(0xFF170B08), darkCard = Color(0xFF25120D), darkText = Color(0xFFFFF6F0),
+        darkSecondaryText = Color(0xFFD7BEB1), darkBorder = Color(0xFF633A2B)
+    ),
+    ThemeFamilyStyle(
+        id = "lavender", label = "Lavanda", lightBackground = Color(0xFFFAF7FF), lightCard = Color(0xFFFFFEFF),
+        lightText = Color(0xFF231B30), lightSecondaryText = Color(0xFF5C526C), lightBorder = Color(0xFFD7CCE8),
+        darkBackground = Color(0xFF100B18), darkCard = Color(0xFF1C1428), darkText = Color(0xFFF9F5FF),
+        darkSecondaryText = Color(0xFFC5B9D7), darkBorder = Color(0xFF49375F)
+    ),
+    ThemeFamilyStyle(
+        id = "crystal_ice",
+        label = "💎 Cristal Hielo",
+        lightBackground = Color(0xFFE0F2FE),
+        lightCard = Color(0xDCF7FDFF),
+        lightText = Color(0xFF071E31),
+        lightSecondaryText = Color(0xFF335C7D),
+        lightBorder = Color(0xFF38BDF8),
+        darkBackground = Color(0xFF05111D),
+        darkCard = Color(0xD60E263D),
+        darkText = Color(0xFFF0F9FF),
+        darkSecondaryText = Color(0xFF93C5FD),
+        darkBorder = Color(0xFF38BDF8)
+    ),
+    ThemeFamilyStyle(
+        id = "crystal_aurora",
+        label = "✨ Cristal Aurora",
+        lightBackground = Color(0xFFEDE9FE),
+        lightCard = Color(0xDCFAF8FF),
+        lightText = Color(0xFF17102B),
+        lightSecondaryText = Color(0xFF53457A),
+        lightBorder = Color(0xFFA78BFA),
+        darkBackground = Color(0xFF090618),
+        darkCard = Color(0xD6191338),
+        darkText = Color(0xFFF5F3FF),
+        darkSecondaryText = Color(0xFFC4B5FD),
+        darkBorder = Color(0xFFA78BFA)
+    ),
+    ThemeFamilyStyle(
+        id = "crystal_jade",
+        label = "🧪 Cristal Jade",
+        lightBackground = Color(0xFFD1FAE5),
+        lightCard = Color(0xDCF6FFFC),
+        lightText = Color(0xFF06231B),
+        lightSecondaryText = Color(0xFF2D6353),
+        lightBorder = Color(0xFF34D399),
+        darkBackground = Color(0xFF041410),
+        darkCard = Color(0xD60B2A22),
+        darkText = Color(0xFFECFDF5),
+        darkSecondaryText = Color(0xFF6EE7B7),
+        darkBorder = Color(0xFF34D399)
+    )
+)
+
+private fun createGeneratedTheme(
+    id: Int,
+    family: ThemeFamilyStyle,
+    variant: ThemeColorVariant,
+    isDark: Boolean
+): AppThemePalette {
+    val backgroundLabel = when (family.id) {
+        "classic" -> if (isDark) "Negro" else "Blanco"
+        else -> if (isDark) "${family.label} Oscuro" else family.label
+    }
+    return AppThemePalette(
+        id = id,
+        name = "$backgroundLabel + ${variant.name}",
+        isDark = isDark,
+        bgColor = if (isDark) family.darkBackground else family.lightBackground,
+        cardColor = if (isDark) family.darkCard else family.lightCard,
+        primaryAccent = if (isDark) variant.darkAccent else variant.lightAccent,
+        secondaryAccent = if (isDark) variant.darkSecondary else variant.lightSecondary,
+        textPrimary = if (isDark) family.darkText else family.lightText,
+        textSecondary = if (isDark) family.darkSecondaryText else family.lightSecondaryText,
+        surfaceBorder = if (isDark) family.darkBorder else family.lightBorder,
+        familyId = family.id,
+        familyLabel = family.label,
+        variantIndex = variant.index
+    )
+}
+
+val AvailableThemes = buildList {
+    addAll(ExistingClassicThemes)
+
+    val classicFamily = ThemeFamilies.first()
+    ThemeColorVariants.filter { it.index >= 5 }.forEach { variant ->
+        val extraIndex = variant.index - 5
+        add(createGeneratedTheme(10 + extraIndex, classicFamily, variant, isDark = false))
+        add(createGeneratedTheme(15 + extraIndex, classicFamily, variant, isDark = true))
+    }
+
+    var nextId = 20
+    ThemeFamilies.drop(1).forEach { family ->
+        ThemeColorVariants.forEach { variant ->
+            add(createGeneratedTheme(nextId++, family, variant, isDark = false))
+        }
+        ThemeColorVariants.forEach { variant ->
+            add(createGeneratedTheme(nextId++, family, variant, isDark = true))
+        }
+    }
+}
 
 val AccentGreen = Color(0xFF047857)
 val AccentOrange = Color(0xFFB45309)
@@ -231,8 +411,23 @@ fun applyAccessibilityToTheme(
     val effectiveBorderStyle = if (highContrast) BorderStyleMode.STRONG else borderStyleMode
     val border = when (effectiveBorderStyle) {
         BorderStyleMode.NONE -> Color.Transparent
-        BorderStyleMode.SUBTLE -> base.surfaceBorder.copy(alpha = if (base.isDark) 0.32f else 0.20f)
-        BorderStyleMode.MEDIUM -> base.surfaceBorder.copy(alpha = if (base.isDark) 0.65f else 0.50f)
+        BorderStyleMode.SUBTLE -> {
+            val alpha = when {
+                base.isCrystalline && base.isDark -> 0.58f
+                base.isCrystalline -> 0.52f
+                base.isDark -> 0.32f
+                else -> 0.20f
+            }
+            base.surfaceBorder.copy(alpha = alpha)
+        }
+        BorderStyleMode.MEDIUM -> {
+            val alpha = when {
+                base.isCrystalline -> 0.85f
+                base.isDark -> 0.65f
+                else -> 0.50f
+            }
+            base.surfaceBorder.copy(alpha = alpha)
+        }
         BorderStyleMode.STRONG -> if (highContrast) {
             if (base.isDark) Color(0xFFFFFFFF) else Color(0xFF000000)
         } else {
@@ -285,11 +480,11 @@ fun hexToColorTag(hex: String): Int =
 fun resolveThemeIdForMode(currentThemeId: Int, targetDarkMode: Boolean): Int {
     val current = AvailableThemes.find { it.id == currentThemeId } ?: AvailableThemes[0]
     if (current.isDark == targetDarkMode) return current.id
-    return if (targetDarkMode) {
-        (current.id + 5).coerceIn(5, 9)
-    } else {
-        (current.id - 5).coerceIn(0, 4)
-    }
+    return AvailableThemes.firstOrNull {
+        it.familyId == current.familyId &&
+            it.variantIndex == current.variantIndex &&
+            it.isDark == targetDarkMode
+    }?.id ?: AvailableThemes.first { it.isDark == targetDarkMode }.id
 }
 
 @Composable
@@ -360,11 +555,11 @@ fun ProvideDynamicAppTheme(
                 onSecondary = Color.White,
                 secondaryContainer = theme.secondaryAccent,
                 onSecondaryContainer = theme.primaryAccent,
-                background = Color.White,
+                background = theme.bgColor,
                 onBackground = theme.textPrimary,
-                surface = Color.White,
+                surface = theme.cardColor,
                 onSurface = theme.textPrimary,
-                surfaceVariant = Color.White,
+                surfaceVariant = theme.cardColor,
                 onSurfaceVariant = theme.textSecondary,
                 outline = theme.surfaceBorder,
                 error = DangerRed,

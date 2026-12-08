@@ -207,6 +207,9 @@ fun exportTasksToJsonString(tasks: List<TodoTask>): String {
             put("focusMinutes", t.focusMinutes)
             put("assignee", t.assignee)
             put("kanbanStatus", t.kanbanStatus)
+            if (!t.attachmentImagePath.isNullOrBlank()) {
+                put("attachmentImagePath", t.attachmentImagePath)
+            }
         }
         array.put(obj)
     }
@@ -247,7 +250,8 @@ fun importTasksFromJsonString(
                     isPinned = obj.optBoolean("isPinned", false),
                     focusMinutes = obj.optInt("focusMinutes", 0),
                     assignee = obj.optString("assignee", "Solo a mí"),
-                    kanbanStatus = kanban
+                    kanbanStatus = kanban,
+                    attachmentImagePath = obj.optString("attachmentImagePath", "").takeIf { it.isNotBlank() }
                 )
                 if (newId != -1L) imported++
             }

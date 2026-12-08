@@ -2,6 +2,13 @@ package com.example.todolist
 
 import android.net.Uri
 import android.os.Bundle
+import android.content.Context
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.drawable.Icon
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -29,8 +36,11 @@ import com.example.todolist.model.ColorblindMode
 import com.example.todolist.model.CornerStyleMode
 import com.example.todolist.model.FontScaleMode
 import com.example.todolist.model.LayoutDensityMode
+import com.example.todolist.model.LightSensorThreshold
 import com.example.todolist.model.ProStatus
-import com.example.todolist.model.SubscriptionPlan
+import com.example.todolist.model.ProximitySensorAction
+import com.example.todolist.model.ShakeSecondAction
+import com.example.todolist.model.ShakeSensitivity
 import com.example.todolist.model.TaskRecurrence
 import com.example.todolist.model.TodoTask
 import com.example.todolist.model.UserAccount
@@ -42,6 +52,7 @@ import com.example.todolist.ui.screens.TaskDetailView
 import com.example.todolist.ui.theme.AvailableThemes
 import com.example.todolist.ui.theme.ProvideDynamicAppTheme
 import com.example.todolist.ui.components.LocalSelectedLanguage
+import com.example.todolist.ui.components.ProvideSelectedLanguage
 import com.example.todolist.ui.theme.TaskColorChoices
 import com.example.todolist.ui.theme.applyAccessibilityToTheme
 import com.example.todolist.ui.theme.resolveThemeIdForMode
@@ -51,40 +62,234 @@ import com.example.todolist.util.exportTasksToJsonString
 import com.example.todolist.util.importTasksFromJsonString
 import com.example.todolist.util.saveImageFromUriToInternalStorage
 import com.example.todolist.util.stringsForLanguage
+import com.example.todolist.widget.TodayWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
+private fun defaultDemoProfileName(languageCode: String): String =
+    when (AppLanguage.fromCode(languageCode)) {
+        AppLanguage.EN -> "Demo user"
+        AppLanguage.FR -> "Utilisateur de démonstration"
+        AppLanguage.PT -> "Usuário de demonstração"
+        AppLanguage.DE -> "Demo-Benutzer"
+        AppLanguage.IT -> "Utente demo"
+        AppLanguage.JA -> "デモユーザー"
+        AppLanguage.ZH_CN -> "演示用户"
+        AppLanguage.ZH_TW -> "示範使用者"
+        AppLanguage.KO -> "데모 사용자"
+        AppLanguage.RU -> "Демонстрационный пользователь"
+        AppLanguage.AR -> "مستخدم تجريبي"
+        AppLanguage.HI -> "डेमो उपयोगकर्ता"
+        AppLanguage.TR -> "Demo kullanıcısı"
+        AppLanguage.NL -> "Demogebruiker"
+        AppLanguage.PL -> "Użytkownik demonstracyjny"
+        AppLanguage.SV -> "Dem användare"
+        AppLanguage.EL -> "Δοκιμαστικός χρήστης"
+        AppLanguage.HE -> "משתמש הדגמה"
+        AppLanguage.VI -> "Người dùng mẫu"
+        AppLanguage.TH -> "ผู้ใช้ตัวอย่าง"
+        AppLanguage.ID -> "Pengguna demo"
+        AppLanguage.UK -> "Демонстраційний користувач"
+        AppLanguage.CA -> "Usuari de prova"
+        AppLanguage.ES -> "Usuario de prueba"
+    }
+
+private fun sendWidgetRefresh(context: Context) {
+    com.example.todolist.widget.WidgetUpdater.refreshAllWidgets(context)
+}
+
+private fun updateLauncherShortcuts(context: Context, strings: com.example.todolist.util.LocalizedStrings) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return
+    val manager = context.getSystemService(ShortcutManager::class.java) ?: return
+    fun shortcut(id: String, label: String, tab: Int) = ShortcutInfo.Builder(context, id)
+        .setShortLabel(label.take(25))
+        .setLongLabel(label)
+        .setIcon(Icon.createWithResource(context, R.mipmap.ic_launcher))
+        .setIntent(
+            Intent(context, MainActivity::class.java)
+                .setAction(Intent.ACTION_MAIN)
+                .putExtra(MainActivity.EXTRA_START_TAB, tab.toString())
+        )
+        .build()
+    manager.dynamicShortcuts = listOf(
+        shortcut("selected-language-today", strings.navSummary, 0),
+        shortcut("selected-language-tasks", strings.navMyTasks, 1),
+        ShortcutInfo.Builder(context, "selected-language-add")
+            .setShortLabel(strings.addTaskShort.take(25))
+            .setLongLabel(strings.addTaskShort)
+            .setIcon(Icon.createWithResource(context, R.mipmap.ic_launcher))
+            .setIntent(
+                Intent(context, MainActivity::class.java)
+                    .setAction(Intent.ACTION_MAIN)
+                    .putExtra(MainActivity.EXTRA_START_TAB, "0")
+                    .putExtra(MainActivity.EXTRA_FOCUS_QUICK_ADD, true)
+            )
+            .build()
+    )
+}
+
 class MainActivity : ComponentActivity() {
+    private var incomingSharedText by androidx.compose.runtime.mutableStateOf<String?>(null)
+    private var requestedStartTab by androidx.compose.runtime.mutableStateOf<Int?>(null)
+    private var requestedQuickAdd by androidx.compose.runtime.mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        incomingSharedText = sharedTextFromIntent(intent)
+        requestedStartTab = intent?.getStringExtra(EXTRA_START_TAB)?.toIntOrNull()?.takeIf { it in 0..3 }
+        requestedQuickAdd = intent?.getBooleanExtra(EXTRA_FOCUS_QUICK_ADD, false) == true
         NotificationHelper.ensureChannelCreated(this)
         setContent {
             MaterialTheme {
-                TodoAppRoot()
+                TodoAppRoot(
+                    sharedTaskText = incomingSharedText,
+                    startTabRequest = requestedStartTab,
+                    onStartTabRequestConsumed = { requestedStartTab = null },
+                    focusQuickAdd = requestedQuickAdd,
+                    onQuickAddFocusConsumed = { requestedQuickAdd = false },
+                    onSharedTaskConsumed = { incomingSharedText = null }
+                )
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        incomingSharedText = sharedTextFromIntent(intent)
+        requestedStartTab = intent.getStringExtra(EXTRA_START_TAB)?.toIntOrNull()?.takeIf { it in 0..3 }
+        requestedQuickAdd = intent.getBooleanExtra(EXTRA_FOCUS_QUICK_ADD, false)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        com.example.todolist.widget.WidgetUpdater.refreshAllWidgets(this)
+    }
+
+    private fun sharedTextFromIntent(intent: Intent?): String? =
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim()
+                ?.take(2_000)?.takeIf(String::isNotBlank)
+        } else null
+
+    companion object {
+        const val EXTRA_START_TAB = "com.example.todolist.EXTRA_START_TAB"
+        const val EXTRA_FOCUS_QUICK_ADD = "com.example.todolist.EXTRA_FOCUS_QUICK_ADD"
+    }
+}
+
+private data class InitialStartupState(
+    val activeUser: UserAccount?,
+    val initialScreen: AppScreen,
+    val savedUsers: List<UserAccount>,
+    val initialTasks: List<TodoTask>,
+    val themeId: Int,
+    val isDarkMode: Boolean,
+    val languageCode: String
+)
+
+private fun resolveInitialStartupState(
+    context: Context,
+    dbHelper: TodoDatabaseHelper,
+    preferencesRepository: UserPreferencesRepository
+): InitialStartupState {
+    val fastBoot = preferencesRepository.readFastBootSnapshot()
+    val bootstrapPreferences = context.getSharedPreferences("local_profile_bootstrap", Context.MODE_PRIVATE)
+    var existingUsers = dbHelper.getAllSavedUsers()
+    if (!bootstrapPreferences.getBoolean("initial_profile_created", false)) {
+        val hasInitialProfile = if (existingUsers.isEmpty()) {
+            dbHelper.registerLocalDemoProfile(
+                name = defaultDemoProfileName(fastBoot.languageCode),
+                defaultThemeId = 0
+            ) != null
+        } else {
+            true
+        }
+        if (hasInitialProfile) {
+            bootstrapPreferences.edit().putBoolean("initial_profile_created", true).apply()
+            existingUsers = dbHelper.getAllSavedUsers()
+        }
+    }
+
+    val matchedSessionUser = if (fastBoot.loggedInUserId != UserPreferencesRepository.NO_USER_LOGGED_IN) {
+        existingUsers.firstOrNull { it.id == fastBoot.loggedInUserId }
+    } else {
+        null
+    }
+
+    val autoSelectedUser = matchedSessionUser ?: if (!fastBoot.explicitLogout) {
+        val unlockedUsers = existingUsers.filter { it.pinCode.isNullOrBlank() }
+        unlockedUsers.firstOrNull { !it.email.endsWith("@todolist.local", ignoreCase = true) }
+            ?: unlockedUsers.firstOrNull()
+    } else {
+        null
+    }
+
+    val effectiveThemeId = if (autoSelectedUser != null) {
+        if (matchedSessionUser != null) fastBoot.themeId else autoSelectedUser.themeId
+    } else {
+        fastBoot.themeId
+    }
+    val palette = AvailableThemes.find { it.id == effectiveThemeId } ?: AvailableThemes[0]
+
+    if (autoSelectedUser != null && matchedSessionUser == null) {
+        preferencesRepository.cacheSessionImmediately(autoSelectedUser.id, palette.id)
+    }
+
+    val adjustedUser = autoSelectedUser?.copy(themeId = palette.id)
+    val initialTasks = if (adjustedUser != null) {
+        dbHelper.getTasksForUser(adjustedUser.id)
+    } else {
+        emptyList()
+    }
+
+    return InitialStartupState(
+        activeUser = adjustedUser,
+        initialScreen = if (adjustedUser != null) AppScreen.MAIN_DASHBOARD else AppScreen.LOGIN,
+        savedUsers = existingUsers,
+        initialTasks = initialTasks,
+        themeId = palette.id,
+        isDarkMode = palette.isDark,
+        languageCode = fastBoot.languageCode
+    )
 }
 
 @Composable
-fun TodoAppRoot() {
+fun TodoAppRoot(
+    sharedTaskText: String? = null,
+    startTabRequest: Int? = null,
+    onStartTabRequestConsumed: () -> Unit = {},
+    focusQuickAdd: Boolean = false,
+    onQuickAddFocusConsumed: () -> Unit = {},
+    onSharedTaskConsumed: () -> Unit = {}
+) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
     val dbHelper = remember { TodoDatabaseHelper(context) }
     val preferencesRepository = remember { UserPreferencesRepository(context) }
+    val startupState = remember {
+        resolveInitialStartupState(context, dbHelper, preferencesRepository)
+    }
 
     // Lectura desde Android DataStore
     val prefsState by preferencesRepository.preferencesFlow.collectAsState(
-        initial = UserPreferencesState(isLoaded = false)
+        initial = UserPreferencesState(
+            isLoaded = true,
+            loggedInUserId = startupState.activeUser?.id ?: UserPreferencesRepository.NO_USER_LOGGED_IN,
+            themeId = startupState.themeId,
+            isDarkMode = startupState.isDarkMode,
+            languageCode = startupState.languageCode
+        )
     )
 
     // ==================== ESTADO INSTANTÁNEO EN MEMORIA (0ms DELAY EN UI) ====================
-    var instantThemeId by remember { mutableIntStateOf(0) }
-    var instantDarkMode by remember { mutableStateOf(false) }
+    var instantThemeId by remember { mutableIntStateOf(startupState.themeId) }
+    var instantDarkMode by remember { mutableStateOf(startupState.isDarkMode) }
     var instantNotifications by remember { mutableStateOf(true) }
-    var instantLanguageCode by remember { mutableStateOf(AppLanguage.ES.code) }
+    var instantLanguageCode by remember { mutableStateOf(startupState.languageCode) }
     var instantColorblindMode by remember { mutableStateOf(ColorblindMode.NONE) }
     var instantFontScale by remember { mutableStateOf(FontScaleMode.NORMAL) }
     var instantHighContrast by remember { mutableStateOf(false) }
@@ -99,16 +304,19 @@ fun TodoAppRoot() {
     var instantHaptic by remember { mutableStateOf(true) }
     var instantPrivacyBlur by remember { mutableStateOf(false) }
     var instantStreakDays by remember { mutableIntStateOf(1) }
-    var instantSubscriptionPlan by remember { mutableStateOf(SubscriptionPlan.FREE) }
-    var instantRewardedUntil by remember { mutableLongStateOf(0L) }
+    var instantShakeSensorEnabled by remember { mutableStateOf(true) }
+    var instantShakeSensitivity by remember { mutableStateOf(ShakeSensitivity.MEDIUM) }
+    var instantShakeSecondAction by remember { mutableStateOf(ShakeSecondAction.FILL_QUICK_TASK) }
+    var instantShakeQuickTemplateId by remember { mutableStateOf(UserPreferencesRepository.DEFAULT_SHAKE_QUICK_TEMPLATE_ID) }
+    var instantShakeCustomQuickTaskTitle by remember { mutableStateOf("") }
+    var instantShakeCustomQuickTaskCategory by remember { mutableStateOf("Personal") }
+    var instantAutoLightThemeSensor by remember { mutableStateOf(false) }
+    var instantLightSensorThreshold by remember { mutableStateOf(LightSensorThreshold.NORMAL) }
+    var instantProximitySensorEnabled by remember { mutableStateOf(false) }
+    var instantProximitySensorAction by remember { mutableStateOf(ProximitySensorAction.TOGGLE_PRIVACY_BLUR) }
     var globalPaywallFeature by remember { mutableStateOf<String?>(null) }
 
-    val currentProStatus = remember(instantSubscriptionPlan, instantRewardedUntil) {
-        ProStatus(
-            plan = instantSubscriptionPlan,
-            rewardedUnlockUntilMillis = instantRewardedUntil
-        )
-    }
+    val currentProStatus = remember { ProStatus() }
 
     // Sincroniza los estados instantáneos cuando DataStore carga o emite cambios externos
     LaunchedEffect(prefsState) {
@@ -131,16 +339,30 @@ fun TodoAppRoot() {
             instantHaptic = prefsState.hapticFeedbackEnabled
             instantPrivacyBlur = prefsState.privacyBlurMode
             instantStreakDays = prefsState.streakDays
-            instantSubscriptionPlan = prefsState.subscriptionPlan
-            instantRewardedUntil = prefsState.rewardedUnlockUntilMillis
+            instantShakeSensorEnabled = prefsState.shakeSensorEnabled
+            instantShakeSensitivity = prefsState.shakeSensitivity
+            instantShakeSecondAction = prefsState.shakeSecondAction
+            instantShakeQuickTemplateId = prefsState.shakeQuickTemplateId
+            instantShakeCustomQuickTaskTitle = prefsState.shakeCustomQuickTaskTitle
+            instantShakeCustomQuickTaskCategory = prefsState.shakeCustomQuickTaskCategory
+            instantAutoLightThemeSensor = prefsState.autoLightThemeSensorEnabled
+            instantLightSensorThreshold = prefsState.lightSensorThreshold
+            instantProximitySensorEnabled = prefsState.proximitySensorEnabled
+            instantProximitySensorAction = prefsState.proximitySensorAction
         }
     }
 
-    var currentScreen by remember { mutableStateOf(AppScreen.LOGIN) }
-    var currentUser by remember { mutableStateOf<UserAccount?>(null) }
+    var currentScreen by remember { mutableStateOf(startupState.initialScreen) }
+    var currentUser by remember { mutableStateOf(startupState.activeUser) }
     var selectedTask by remember { mutableStateOf<TodoTask?>(null) }
-    var lastDashboardTab by remember { mutableIntStateOf(0) }
-    var sessionRestoredOnce by remember { mutableStateOf(false) }
+    var lastDashboardTab by remember { mutableIntStateOf(startTabRequest?.coerceIn(0, 3) ?: 0) }
+    LaunchedEffect(startTabRequest) {
+        startTabRequest?.let {
+            lastDashboardTab = it.coerceIn(0, 3)
+            onStartTabRequestConsumed()
+        }
+    }
+    var sessionRestoredOnce by remember { mutableStateOf(startupState.activeUser != null) }
 
     val activeTheme = remember(
         instantThemeId,
@@ -164,20 +386,85 @@ fun TodoAppRoot() {
     val localizedStrings = remember(instantLanguageCode) {
         stringsForLanguage(instantLanguageCode)
     }
+    LaunchedEffect(instantLanguageCode) {
+        updateLauncherShortcuts(context, localizedStrings)
+        sendWidgetRefresh(context)
+    }
 
-    val savedUsers = remember { mutableStateListOf<UserAccount>() }
-    val userTasks = remember { mutableStateListOf<TodoTask>() }
+    val savedUsers = remember {
+        mutableStateListOf<UserAccount>().apply { addAll(startupState.savedUsers) }
+    }
+    val userTasks = remember {
+        mutableStateListOf<TodoTask>().apply { addAll(startupState.initialTasks) }
+    }
+
+    // Si se auto-seleccionó una cuenta existente en el arranque directo, persiste la sesión en DataStore en segundo plano
+    LaunchedEffect(startupState.activeUser?.id) {
+        val initialUser = startupState.activeUser
+        if (initialUser != null) {
+            withContext(Dispatchers.IO) {
+                preferencesRepository.saveUserSession(initialUser.id, initialUser.themeId)
+                val pulledChanges = com.example.todolist.data.remote.TaskSyncClient
+                    .tryAutoSyncInBackground(context, dbHelper, initialUser.id)
+                if (pulledChanges) {
+                    val afterSync = dbHelper.getTasksForUser(initialUser.id)
+                    withContext(Dispatchers.Main) {
+                        if (currentUser?.id == initialUser.id) {
+                            userTasks.clear()
+                            userTasks.addAll(afterSync)
+                            sendWidgetRefresh(context)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fun refreshUsers() {
         savedUsers.clear()
         savedUsers.addAll(dbHelper.getAllSavedUsers())
     }
 
-    fun refreshCurrentUserTasks() {
+    fun refreshCurrentUserTasks(triggerAutoSync: Boolean = true) {
         currentUser?.let { user ->
             val fresh = dbHelper.getTasksForUser(user.id)
             userTasks.clear()
             userTasks.addAll(fresh)
+            sendWidgetRefresh(context)
+            if (triggerAutoSync) {
+                coroutineScope.launch(Dispatchers.IO) {
+                    val pulledChanges = com.example.todolist.data.remote.TaskSyncClient
+                        .tryAutoSyncInBackground(context, dbHelper, user.id)
+                    if (pulledChanges) {
+                        val afterSync = dbHelper.getTasksForUser(user.id)
+                        withContext(Dispatchers.Main) {
+                            userTasks.clear()
+                            userTasks.addAll(afterSync)
+                            sendWidgetRefresh(context)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Si otro celular envía un paquete TODOLIST_BACKUP por Quick Share / WhatsApp a ToDoList, lo importa en 1 paso
+    LaunchedEffect(sharedTaskText, currentUser?.id) {
+        val active = currentUser
+        val incoming = sharedTaskText?.trim()
+        if (active != null && !incoming.isNullOrBlank() && incoming.startsWith("TODOLIST_BACKUP")) {
+            val count = withContext(Dispatchers.IO) {
+                dbHelper.importTasksFromBackupString(active.id, incoming)
+            }
+            onSharedTaskConsumed()
+            if (count > 0) {
+                refreshCurrentUserTasks()
+                Toast.makeText(
+                    context,
+                    "📥 ¡Se recibieron e importaron $count tareas en tu perfil!",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
@@ -196,27 +483,24 @@ fun TodoAppRoot() {
         }
     }
 
-    // Inicialización de base de datos y usuario semilla
-    LaunchedEffect(Unit) {
-        val existing = dbHelper.getAllSavedUsers()
-        if (existing.isEmpty()) {
-            dbHelper.registerUser("Erick Rosales", "erick@utna.edu.mx", "1234", defaultThemeId = 0)
-        }
-        refreshUsers()
-    }
-
-    // Restaurar automáticamente la sesión iniciada desde DataStore al abrir la app
+    // Restaurar sesión desde DataStore únicamente si no fue resuelta síncronamente en el primer frame
     LaunchedEffect(prefsState.isLoaded, prefsState.loggedInUserId) {
         if (prefsState.isLoaded && !sessionRestoredOnce) {
             sessionRestoredOnce = true
             if (prefsState.loggedInUserId != UserPreferencesRepository.NO_USER_LOGGED_IN) {
-                val restoredUser = dbHelper.getUserById(prefsState.loggedInUserId)
+                val restoredUser = withContext(Dispatchers.IO) {
+                    dbHelper.getUserById(prefsState.loggedInUserId)
+                }
                 if (restoredUser != null) {
+                    val initialTasks = withContext(Dispatchers.IO) {
+                        dbHelper.getTasksForUser(restoredUser.id)
+                    }
+                    preferencesRepository.cacheSessionImmediately(restoredUser.id, prefsState.themeId)
                     instantThemeId = prefsState.themeId
                     instantDarkMode = prefsState.isDarkMode
                     currentUser = restoredUser.copy(themeId = prefsState.themeId)
                     userTasks.clear()
-                    userTasks.addAll(dbHelper.getTasksForUser(restoredUser.id))
+                    userTasks.addAll(initialTasks)
                     currentScreen = AppScreen.MAIN_DASHBOARD
                 }
             }
@@ -237,27 +521,37 @@ fun TodoAppRoot() {
         LayoutDirection.Ltr
     }
 
-    CompositionLocalProvider(
-        LocalDensity provides customDensity,
-        LocalLayoutDirection provides layoutDirection,
-        LocalSelectedLanguage provides instantLanguageCode
-    ) {
-        ProvideDynamicAppTheme(theme = activeTheme) {
+    ProvideSelectedLanguage(languageCode = instantLanguageCode) {
+        CompositionLocalProvider(
+            LocalDensity provides customDensity,
+            LocalLayoutDirection provides layoutDirection
+        ) {
+            ProvideDynamicAppTheme(theme = activeTheme) {
             Surface(modifier = Modifier.fillMaxSize(), color = activeTheme.bgColor) {
-                if (!prefsState.isLoaded) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = activeTheme.primaryAccent)
-                    }
-                    return@Surface
-                }
-
                 when (currentScreen) {
                     AppScreen.LOGIN -> {
+                        val syncStore = remember { com.example.todolist.data.remote.SecureSyncStore(context) }
+                        var configuredServerUrl by remember {
+                            mutableStateOf(syncStore.getDefaultServerUrl())
+                        }
                         AuthAndUserPickerScreen(
                             theme = activeTheme,
                             savedUsers = savedUsers,
+                            initialServerUrl = configuredServerUrl,
+                            onServerUrlChanged = { newUrl ->
+                                configuredServerUrl = newUrl
+                                syncStore.setDefaultServerUrl(newUrl)
+                            },
+                            onTestServerConnection = { urlToTest ->
+                                val res = com.example.todolist.data.remote.TaskSyncClient.checkHealth(urlToTest)
+                                if (res.success) {
+                                    syncStore.setDefaultServerUrl(urlToTest)
+                                }
+                                res.success to res.message
+                            },
                             onSelectSavedUser = { user ->
                                 val pal = AvailableThemes.find { it.id == user.themeId } ?: AvailableThemes[0]
+                                preferencesRepository.cacheSessionImmediately(user.id, pal.id)
                                 instantThemeId = pal.id
                                 instantDarkMode = pal.isDark
                                 currentUser = user
@@ -268,20 +562,73 @@ fun TodoAppRoot() {
                                 }
                             },
                             onDeleteSavedUser = { user ->
-                                dbHelper.deleteUserAccount(user.id)
-                                if (prefsState.loggedInUserId == user.id) {
-                                    coroutineScope.launch(Dispatchers.IO) {
+                                val shouldClearSession = prefsState.loggedInUserId == user.id
+                                if (shouldClearSession) {
+                                    preferencesRepository.clearSessionImmediately()
+                                }
+                                coroutineScope.launch(Dispatchers.IO) {
+                                    val taskIds = dbHelper.getTasksForUser(user.id).map { it.id }
+                                    withContext(Dispatchers.Main) {
+                                        taskIds.forEach { taskId ->
+                                            NotificationHelper.cancelTaskReminder(context, taskId)
+                                        }
+                                    }
+                                    dbHelper.deleteUserAccount(user.id)
+                                    if (shouldClearSession) {
                                         preferencesRepository.clearUserSession()
                                     }
+                                    val usersAfterDelete = dbHelper.getAllSavedUsers()
+                                    withContext(Dispatchers.Main) {
+                                        savedUsers.clear()
+                                        savedUsers.addAll(usersAfterDelete)
+                                    }
                                 }
-                                refreshUsers()
                             },
                             onLoginAttempt = { email, password ->
-                                val logged = dbHelper.loginUser(email, password)
+                                val activeServerUrl = configuredServerUrl.trim()
+                                val logged = withContext(Dispatchers.IO) {
+                                    var localUser = dbHelper.loginUser(email, password)
+                                    if (activeServerUrl.isNotBlank() &&
+                                        com.example.todolist.data.remote.SecureSyncStore.isValidServerUrl(activeServerUrl)
+                                    ) {
+                                        // Si el usuario aún no existe localmente pero está iniciando sesión contra el servidor HTTP
+                                        if (localUser == null) {
+                                            localUser = dbHelper.getAllSavedUsers().firstOrNull {
+                                                it.email.equals(email.trim(), ignoreCase = true)
+                                            } ?: dbHelper.registerUser(
+                                                email.substringBefore("@").ifBlank { "Usuario" },
+                                                email,
+                                                password,
+                                                instantThemeId
+                                            )
+                                        }
+                                        if (localUser != null) {
+                                            val authRes = com.example.todolist.data.remote.TaskSyncClient.authenticateRemote(
+                                                context = context,
+                                                userId = localUser.id,
+                                                serverUrl = activeServerUrl,
+                                                isRegister = false,
+                                                name = localUser.name,
+                                                email = email,
+                                                password = password
+                                            )
+                                            if (authRes.success) {
+                                                com.example.todolist.data.remote.TaskSyncClient.syncUserTasks(
+                                                    context = context,
+                                                    dbHelper = dbHelper,
+                                                    userId = localUser.id
+                                                )
+                                            }
+                                        }
+                                    }
+                                    localUser
+                                }
                                 if (logged != null) {
                                     val pal = AvailableThemes.find { it.id == logged.themeId } ?: AvailableThemes[0]
+                                    preferencesRepository.cacheSessionImmediately(logged.id, pal.id)
                                     instantThemeId = pal.id
                                     instantDarkMode = pal.isDark
+                                    refreshUsers()
                                     currentUser = logged
                                     refreshCurrentUserTasks()
                                     currentScreen = AppScreen.MAIN_DASHBOARD
@@ -294,13 +641,40 @@ fun TodoAppRoot() {
                                 }
                             },
                             onRegisterAttempt = { name, email, password ->
-                                val registered = dbHelper.registerUser(
-                                    name,
-                                    email,
-                                    password,
-                                    instantThemeId
-                                )
+                                val selectedThemeId = instantThemeId
+                                val activeServerUrl = configuredServerUrl.trim()
+                                val registered = withContext(Dispatchers.IO) {
+                                    val created = dbHelper.registerUser(
+                                        name,
+                                        email,
+                                        password,
+                                        selectedThemeId
+                                    ) ?: dbHelper.loginUser(email, password)
+                                    if (created != null &&
+                                        activeServerUrl.isNotBlank() &&
+                                        com.example.todolist.data.remote.SecureSyncStore.isValidServerUrl(activeServerUrl)
+                                    ) {
+                                        val authRes = com.example.todolist.data.remote.TaskSyncClient.authenticateRemote(
+                                            context = context,
+                                            userId = created.id,
+                                            serverUrl = activeServerUrl,
+                                            isRegister = true,
+                                            name = created.name,
+                                            email = email,
+                                            password = password
+                                        )
+                                        if (authRes.success) {
+                                            com.example.todolist.data.remote.TaskSyncClient.syncUserTasks(
+                                                context = context,
+                                                dbHelper = dbHelper,
+                                                userId = created.id
+                                            )
+                                        }
+                                    }
+                                    created
+                                }
                                 if (registered != null) {
+                                    preferencesRepository.cacheSessionImmediately(registered.id, registered.themeId)
                                     refreshUsers()
                                     currentUser = registered
                                     refreshCurrentUserTasks()
@@ -311,6 +685,63 @@ fun TodoAppRoot() {
                                             registered.themeId
                                         )
                                     }
+                                    true
+                                } else {
+                                    false
+                                }
+                            },
+                            onGoogleSignIn = { googleEmail, displayName ->
+                                val selectedThemeId = instantThemeId
+                                val activeServerUrl = configuredServerUrl.trim()
+                                val googleAccount = withContext(Dispatchers.IO) {
+                                    val acc = dbHelper.loginOrRegisterGoogleUser(
+                                        googleEmail = googleEmail,
+                                        suggestedName = displayName,
+                                        defaultThemeId = selectedThemeId
+                                    )
+                                    if (acc != null &&
+                                        activeServerUrl.isNotBlank() &&
+                                        com.example.todolist.data.remote.SecureSyncStore.isValidServerUrl(activeServerUrl)
+                                    ) {
+                                        val authRes = com.example.todolist.data.remote.TaskSyncClient.authenticateGoogleRemote(
+                                            context = context,
+                                            userId = acc.id,
+                                            serverUrl = activeServerUrl,
+                                            name = acc.name,
+                                            googleEmail = acc.email
+                                        )
+                                        if (authRes.success) {
+                                            com.example.todolist.data.remote.TaskSyncClient.syncUserTasks(
+                                                context = context,
+                                                dbHelper = dbHelper,
+                                                userId = acc.id
+                                            )
+                                        }
+                                    }
+                                    acc
+                                }
+                                if (googleAccount != null) {
+                                    val pal = AvailableThemes.find { it.id == googleAccount.themeId } ?: AvailableThemes[0]
+                                    preferencesRepository.cacheSessionImmediately(googleAccount.id, pal.id)
+                                    instantThemeId = pal.id
+                                    instantDarkMode = pal.isDark
+                                    refreshUsers()
+                                    currentUser = googleAccount
+                                    com.example.todolist.data.remote.SecureSyncStore(context)
+                                        .setLinkedGoogleEmail(googleAccount.id, googleAccount.email)
+                                    refreshCurrentUserTasks()
+                                    currentScreen = AppScreen.MAIN_DASHBOARD
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        preferencesRepository.saveUserSession(
+                                            googleAccount.id,
+                                            googleAccount.themeId
+                                        )
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        "✓ Sesión iniciada con Google (${googleAccount.email})",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                     true
                                 } else {
                                     false
@@ -344,36 +775,61 @@ fun TodoAppRoot() {
                                 hapticFeedbackEnabled = instantHaptic,
                                 privacyBlurMode = instantPrivacyBlur,
                                 streakDays = instantStreakDays,
+                                shakeSensorEnabled = instantShakeSensorEnabled,
+                                shakeSensitivity = instantShakeSensitivity,
+                                shakeSecondAction = instantShakeSecondAction,
+                                shakeQuickTemplateId = instantShakeQuickTemplateId,
+                                shakeCustomQuickTaskTitle = instantShakeCustomQuickTaskTitle,
+                                shakeCustomQuickTaskCategory = instantShakeCustomQuickTaskCategory,
+                                autoLightThemeSensorEnabled = instantAutoLightThemeSensor,
+                                lightSensorThreshold = instantLightSensorThreshold,
+                                proximitySensorEnabled = instantProximitySensorEnabled,
+                                proximitySensorAction = instantProximitySensorAction,
                                 proStatus = currentProStatus,
-                                onUnlockRewarded24h = {
-                                    val until = System.currentTimeMillis() + 86_400_000L
-                                    instantRewardedUntil = until
+                                sharedTaskText = sharedTaskText,
+                                onSharedTaskConsumed = onSharedTaskConsumed,
+                                focusQuickAdd = focusQuickAdd,
+                                onQuickAddFocusConsumed = onQuickAddFocusConsumed,
+                                onLinkWithGoogle = { googleEmail, displayName ->
                                     coroutineScope.launch(Dispatchers.IO) {
-                                        preferencesRepository.grantRewardedProAccess24h()
+                                        val linkedUser = dbHelper.linkExistingUserWithGoogle(
+                                            userId = activeUser.id,
+                                            googleEmail = googleEmail,
+                                            suggestedName = displayName
+                                        )
+                                        if (linkedUser != null) {
+                                            com.example.todolist.data.remote.SecureSyncStore(context)
+                                                .setLinkedGoogleEmail(linkedUser.id, linkedUser.email)
+                                            preferencesRepository.saveUserSession(linkedUser.id, linkedUser.themeId)
+                                            val allUsers = dbHelper.getAllSavedUsers()
+                                            withContext(Dispatchers.Main) {
+                                                currentUser = linkedUser
+                                                savedUsers.clear()
+                                                savedUsers.addAll(allUsers)
+                                                refreshCurrentUserTasks()
+                                                Toast.makeText(
+                                                    context,
+                                                    "✓ Perfil vinculado con Google (${linkedUser.email})",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                        }
                                     }
-                                    Toast.makeText(
-                                        context,
-                                        "🎁 ¡Pase Pro de 24 horas desbloqueado gratis!",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                },
-                                onSelectSubscriptionPlan = { plan ->
-                                    instantSubscriptionPlan = plan
-                                    coroutineScope.launch(Dispatchers.IO) {
-                                        preferencesRepository.setSubscriptionPlan(plan)
-                                    }
-                                    Toast.makeText(
-                                        context,
-                                        "⭐ ¡Plan ${plan.labelEs} activado correctamente!",
-                                        Toast.LENGTH_LONG
-                                    ).show()
                                 },
                                 onUpdateUserPin = { newPin ->
-                                    currentUser = activeUser.copy(pinCode = newPin)
+                                    currentUser = activeUser.copy(
+                                        pinCode = if (newPin.isNullOrBlank()) null else activeUser.pinCode ?: "configured"
+                                    )
                                     coroutineScope.launch(Dispatchers.IO) {
                                         dbHelper.updateUserPinCode(activeUser.id, newPin)
+                                        val updatedUser = dbHelper.getUserById(activeUser.id)
+                                        val updatedUsers = dbHelper.getAllSavedUsers()
+                                        withContext(Dispatchers.Main) {
+                                            if (currentUser?.id == activeUser.id) currentUser = updatedUser
+                                            savedUsers.clear()
+                                            savedUsers.addAll(updatedUsers)
+                                        }
                                     }
-                                    refreshUsers()
                                 },
                                 onExportJsonUri = { uri ->
                                     coroutineScope.launch(Dispatchers.IO) {
@@ -434,7 +890,8 @@ fun TodoAppRoot() {
                                         recurrence = TaskRecurrence.NONE.code,
                                         subtasksJson = "",
                                         isPinned = false,
-                                        reminderEnabled = false
+                                        reminderEnabled = false,
+                                        assignee = parsed.assignee
                                     )
                                     refreshCurrentUserTasks()
                                     Toast.makeText(
@@ -442,6 +899,15 @@ fun TodoAppRoot() {
                                         "✨ Creada: ${parsed.cleanTitle} (${parsed.category} • ${parsed.dueDate})",
                                         Toast.LENGTH_SHORT
                                     ).show()
+                                },
+                                onScheduleTaskToday = { task ->
+                                    val todayIso = LocalDate.now().toString()
+                                    val index = userTasks.indexOfFirst { it.id == task.id }
+                                    if (index >= 0) userTasks[index] = userTasks[index].copy(dueDate = todayIso)
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        dbHelper.updateTaskSchedule(task.id, todayIso, task.time)
+                                        withContext(Dispatchers.Main) { sendWidgetRefresh(context) }
+                                    }
                                 },
                                 onMoveTaskKanban = { task, newStage ->
                                     val isDone = newStage == 2
@@ -456,6 +922,7 @@ fun TodoAppRoot() {
                                     }
                                     coroutineScope.launch(Dispatchers.IO) {
                                         dbHelper.updateTaskKanbanStatus(task.id, newStage)
+                                        withContext(Dispatchers.Main) { sendWidgetRefresh(context) }
                                     }
                                 },
                                 initialTab = lastDashboardTab,
@@ -477,6 +944,7 @@ fun TodoAppRoot() {
                                     coroutineScope.launch(Dispatchers.IO) {
                                         dbHelper.updateUserTheme(activeUser.id, newThemeId)
                                         preferencesRepository.setDarkMode(isDark)
+                                        withContext(Dispatchers.Main) { sendWidgetRefresh(context) }
                                     }
                                 },
                                 onSelectTheme = { newThemeId ->
@@ -488,6 +956,7 @@ fun TodoAppRoot() {
                                     coroutineScope.launch(Dispatchers.IO) {
                                         dbHelper.updateUserTheme(activeUser.id, pal.id)
                                         preferencesRepository.setThemePalette(pal.id)
+                                        withContext(Dispatchers.Main) { sendWidgetRefresh(context) }
                                     }
                                 },
                                 onToggleNotifications = { enabled ->
@@ -500,12 +969,14 @@ fun TodoAppRoot() {
                                     instantLanguageCode = langCode
                                     coroutineScope.launch(Dispatchers.IO) {
                                         preferencesRepository.setLanguage(langCode)
+                                        withContext(Dispatchers.Main) { sendWidgetRefresh(context) }
                                     }
                                 },
                                 onSelectColorblindMode = { mode ->
                                     instantColorblindMode = mode
                                     coroutineScope.launch(Dispatchers.IO) {
                                         preferencesRepository.setColorblindMode(mode)
+                                        withContext(Dispatchers.Main) { sendWidgetRefresh(context) }
                                     }
                                 },
                                 onSelectFontScaleMode = { scaleMode ->
@@ -518,6 +989,7 @@ fun TodoAppRoot() {
                                     instantHighContrast = enabled
                                     coroutineScope.launch(Dispatchers.IO) {
                                         preferencesRepository.setHighContrastEnabled(enabled)
+                                        withContext(Dispatchers.Main) { sendWidgetRefresh(context) }
                                     }
                                 },
                                 onToggleDyslexiaFriendly = { enabled ->
@@ -581,6 +1053,61 @@ fun TodoAppRoot() {
                                         preferencesRepository.setPrivacyBlurMode(enabled)
                                     }
                                 },
+                                onToggleShakeSensor = { enabled ->
+                                    instantShakeSensorEnabled = enabled
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        preferencesRepository.setShakeSensorEnabled(enabled)
+                                    }
+                                },
+                                onSelectShakeSensitivity = { sensitivity ->
+                                    instantShakeSensitivity = sensitivity
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        preferencesRepository.setShakeSensitivity(sensitivity)
+                                    }
+                                },
+                                onSelectShakeSecondAction = { action ->
+                                    instantShakeSecondAction = action
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        preferencesRepository.setShakeSecondAction(action)
+                                    }
+                                },
+                                onSelectShakeQuickTemplate = { templateId ->
+                                    instantShakeQuickTemplateId = templateId
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        preferencesRepository.setShakeQuickTemplateId(templateId)
+                                    }
+                                },
+                                onUpdateShakeCustomQuickTask = { title, category ->
+                                    instantShakeCustomQuickTaskTitle = title
+                                    instantShakeCustomQuickTaskCategory = category
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        preferencesRepository.setShakeCustomQuickTask(title, category)
+                                    }
+                                },
+                                onToggleAutoLightThemeSensor = { enabled ->
+                                    instantAutoLightThemeSensor = enabled
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        preferencesRepository.setAutoLightThemeSensorEnabled(enabled)
+                                    }
+                                },
+                                onSelectLightSensorThreshold = { threshold ->
+                                    instantLightSensorThreshold = threshold
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        preferencesRepository.setLightSensorThreshold(threshold)
+                                    }
+                                },
+                                onToggleProximitySensor = { enabled ->
+                                    instantProximitySensorEnabled = enabled
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        preferencesRepository.setProximitySensorEnabled(enabled)
+                                    }
+                                },
+                                onSelectProximitySensorAction = { action ->
+                                    instantProximitySensorAction = action
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        preferencesRepository.setProximitySensorAction(action)
+                                    }
+                                },
                                 onRescheduleOverdueTasks = {
                                     val moved = dbHelper.rescheduleOverdueTasksToToday(activeUser.id)
                                     if (moved > 0) refreshCurrentUserTasks()
@@ -593,6 +1120,9 @@ fun TodoAppRoot() {
                                     )
                                     if (count > 0) refreshCurrentUserTasks()
                                     count
+                                },
+                                onTasksSynced = {
+                                    refreshCurrentUserTasks()
                                 },
                                 onResetDefaultPreferences = {
                                     // Restauración instantánea en 0ms
@@ -611,6 +1141,16 @@ fun TodoAppRoot() {
                                     instantBorderStyle = BorderStyleMode.SUBTLE
                                     instantCornerStyle = CornerStyleMode.ROUNDED
                                     instantLayoutDensity = LayoutDensityMode.COMFORTABLE
+                                    instantShakeSensorEnabled = UserPreferencesRepository.DEFAULT_SHAKE_SENSOR_ENABLED
+                                    instantShakeSensitivity = ShakeSensitivity.MEDIUM
+                                    instantShakeSecondAction = ShakeSecondAction.FILL_QUICK_TASK
+                                    instantShakeQuickTemplateId = UserPreferencesRepository.DEFAULT_SHAKE_QUICK_TEMPLATE_ID
+                                    instantShakeCustomQuickTaskTitle = UserPreferencesRepository.DEFAULT_SHAKE_CUSTOM_TITLE
+                                    instantShakeCustomQuickTaskCategory = UserPreferencesRepository.DEFAULT_SHAKE_CUSTOM_CATEGORY
+                                    instantAutoLightThemeSensor = UserPreferencesRepository.DEFAULT_AUTO_LIGHT_THEME_SENSOR_ENABLED
+                                    instantLightSensorThreshold = LightSensorThreshold.NORMAL
+                                    instantProximitySensorEnabled = UserPreferencesRepository.DEFAULT_PROXIMITY_SENSOR_ENABLED
+                                    instantProximitySensorAction = ProximitySensorAction.TOGGLE_PRIVACY_BLUR
                                     currentUser = activeUser.copy(
                                         themeId = UserPreferencesRepository.DEFAULT_THEME_ID
                                     )
@@ -620,6 +1160,7 @@ fun TodoAppRoot() {
                                             UserPreferencesRepository.DEFAULT_THEME_ID
                                         )
                                         preferencesRepository.resetToDefaultPreferences()
+                                        withContext(Dispatchers.Main) { sendWidgetRefresh(context) }
                                     }
                                 },
                                 onToggleTask = { task ->
@@ -638,21 +1179,32 @@ fun TodoAppRoot() {
                                     if (becomingCompleted) {
                                         NotificationHelper.cancelTaskReminder(context, task.id)
                                         instantStreakDays += 1
-                                        coroutineScope.launch(Dispatchers.IO) {
+                                    }
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        if (becomingCompleted) {
                                             preferencesRepository.incrementStreakDays()
                                         }
-                                    }
-                                    val nextDate = dbHelper.updateTaskCompletionWithRecurrence(
-                                        task,
-                                        becomingCompleted
-                                    )
-                                    if (nextDate != null) {
-                                        refreshCurrentUserTasks()
-                                        Toast.makeText(
-                                            context,
-                                            "🔄 Tarea recurrente: siguiente ocurrencia creada para $nextDate",
-                                            Toast.LENGTH_LONG
-                                        ).show()
+                                        val nextDate = dbHelper.updateTaskCompletionWithRecurrence(
+                                            task,
+                                            becomingCompleted
+                                        )
+                                        if (nextDate != null) {
+                                            val fresh = dbHelper.getTasksForUser(activeUser.id)
+                                            withContext(Dispatchers.Main) {
+                                                userTasks.clear()
+                                                userTasks.addAll(fresh)
+                                                sendWidgetRefresh(context)
+                                                Toast.makeText(
+                                                    context,
+                                                    "🔄 Tarea recurrente: siguiente ocurrencia creada para $nextDate",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                        } else {
+                                            withContext(Dispatchers.Main) {
+                                                sendWidgetRefresh(context)
+                                            }
+                                        }
                                     }
                                 },
                                 onDeleteTask = { taskId ->
@@ -663,24 +1215,41 @@ fun TodoAppRoot() {
                                     }
                                     coroutineScope.launch(Dispatchers.IO) {
                                         dbHelper.softDeleteTask(taskId)
+                                        withContext(Dispatchers.Main) { sendWidgetRefresh(context) }
                                     }
-                                    Toast.makeText(
-                                        context,
-                                        "Enviada a la Papelera de Reciclaje",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
                                 },
                                 onTogglePin = { task ->
-                                    dbHelper.updateTaskPin(task.id, !task.isPinned)
-                                    refreshCurrentUserTasks()
+                                    val newPinnedState = !task.isPinned
+                                    val idx = userTasks.indexOfFirst { it.id == task.id }
+                                    if (idx != -1) {
+                                        userTasks[idx] = userTasks[idx].copy(isPinned = newPinnedState)
+                                    }
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        dbHelper.updateTaskPin(task.id, newPinnedState)
+                                        withContext(Dispatchers.Main) { sendWidgetRefresh(context) }
+                                    }
                                 },
                                 onMoveTaskUp = { task ->
-                                    dbHelper.moveTaskOrder(activeUser.id, task.id, moveUp = true)
-                                    refreshCurrentUserTasks()
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        dbHelper.moveTaskOrder(activeUser.id, task.id, moveUp = true)
+                                        val fresh = dbHelper.getTasksForUser(activeUser.id)
+                                        withContext(Dispatchers.Main) {
+                                            userTasks.clear()
+                                            userTasks.addAll(fresh)
+                                            sendWidgetRefresh(context)
+                                        }
+                                    }
                                 },
                                 onMoveTaskDown = { task ->
-                                    dbHelper.moveTaskOrder(activeUser.id, task.id, moveUp = false)
-                                    refreshCurrentUserTasks()
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        dbHelper.moveTaskOrder(activeUser.id, task.id, moveUp = false)
+                                        val fresh = dbHelper.getTasksForUser(activeUser.id)
+                                        withContext(Dispatchers.Main) {
+                                            userTasks.clear()
+                                            userTasks.addAll(fresh)
+                                            sendWidgetRefresh(context)
+                                        }
+                                    }
                                 },
                                 onRestoreTask = { taskId ->
                                     val idx = userTasks.indexOfFirst { it.id == taskId }
@@ -689,6 +1258,7 @@ fun TodoAppRoot() {
                                     }
                                     coroutineScope.launch(Dispatchers.IO) {
                                         dbHelper.restoreTaskFromTrash(taskId)
+                                        withContext(Dispatchers.Main) { sendWidgetRefresh(context) }
                                     }
                                 },
                                 onDeletePermanently = { taskId ->
@@ -696,15 +1266,20 @@ fun TodoAppRoot() {
                                     userTasks.removeAll { it.id == taskId }
                                     coroutineScope.launch(Dispatchers.IO) {
                                         dbHelper.deleteTaskPermanently(taskId)
+                                        withContext(Dispatchers.Main) { sendWidgetRefresh(context) }
                                     }
                                 },
                                 onEmptyTrash = {
+                                    userTasks.filter { it.isDeleted }.forEach { task ->
+                                        NotificationHelper.cancelTaskReminder(context, task.id)
+                                    }
                                     userTasks.removeAll { it.isDeleted }
                                     coroutineScope.launch(Dispatchers.IO) {
                                         dbHelper.emptyTrashForUser(activeUser.id)
+                                        withContext(Dispatchers.Main) { sendWidgetRefresh(context) }
                                     }
                                 },
-                                onAddTask = { title, desc, category, time, dueDate, colorHex, priority, recurrence, subtasksJson, isPinned, reminderEnabled ->
+                                onAddTask = { title, desc, category, time, dueDate, colorHex, priority, recurrence, subtasksJson, isPinned, reminderEnabled, attachmentImagePath ->
                                     dbHelper.insertTask(
                                         userId = activeUser.id,
                                         title = title,
@@ -718,7 +1293,8 @@ fun TodoAppRoot() {
                                         recurrence = recurrence,
                                         subtasksJson = subtasksJson,
                                         isPinned = isPinned,
-                                        reminderEnabled = reminderEnabled
+                                        reminderEnabled = reminderEnabled,
+                                        attachmentImagePath = attachmentImagePath
                                     )
                                     refreshCurrentUserTasks()
                                     if (reminderEnabled && instantNotifications) {
@@ -738,6 +1314,7 @@ fun TodoAppRoot() {
                                     }
                                     coroutineScope.launch(Dispatchers.IO) {
                                         dbHelper.updateTaskColor(taskId, hex)
+                                        withContext(Dispatchers.Main) { sendWidgetRefresh(context) }
                                     }
                                 },
                                 onAssignDateToTask = { task, targetDate ->
@@ -752,6 +1329,7 @@ fun TodoAppRoot() {
                                             newIso,
                                             task.time
                                         )
+                                        withContext(Dispatchers.Main) { sendWidgetRefresh(context) }
                                     }
                                 },
                                 onOpenDetail = { task ->
@@ -759,6 +1337,7 @@ fun TodoAppRoot() {
                                     currentScreen = AppScreen.TASK_DETAIL
                                 },
                                 onSwitchUserOrLogout = {
+                                    preferencesRepository.clearSessionImmediately()
                                     lastDashboardTab = 0
                                     currentUser = null
                                     userTasks.clear()
@@ -766,6 +1345,7 @@ fun TodoAppRoot() {
                                     currentScreen = AppScreen.LOGIN
                                     coroutineScope.launch(Dispatchers.IO) {
                                         preferencesRepository.clearUserSession()
+                                        withContext(Dispatchers.Main) { sendWidgetRefresh(context) }
                                     }
                                 }
                             )
@@ -952,35 +1532,11 @@ fun TodoAppRoot() {
                     ProPaywallSheet(
                         theme = activeTheme,
                         featureName = globalPaywallFeature ?: "Funciones Pro",
-                        onDismiss = { globalPaywallFeature = null },
-                        onUnlockRewarded24h = {
-                            val until = System.currentTimeMillis() + 86_400_000L
-                            instantRewardedUntil = until
-                            coroutineScope.launch(Dispatchers.IO) {
-                                preferencesRepository.grantRewardedProAccess24h()
-                            }
-                            globalPaywallFeature = null
-                            Toast.makeText(
-                                context,
-                                "🎁 ¡Pase Pro de 24 horas desbloqueado gratis!",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        },
-                        onSelectPlan = { plan ->
-                            instantSubscriptionPlan = plan
-                            coroutineScope.launch(Dispatchers.IO) {
-                                preferencesRepository.setSubscriptionPlan(plan)
-                            }
-                            globalPaywallFeature = null
-                            Toast.makeText(
-                                context,
-                                "⭐ ¡Plan ${plan.labelEs} activado correctamente!",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
+                        onDismiss = { globalPaywallFeature = null }
                     )
                 }
             }
         }
+    }
     }
 }

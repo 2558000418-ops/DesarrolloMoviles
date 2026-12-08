@@ -1,8 +1,12 @@
 package com.example.todolist.ui.screens
 
 import com.example.todolist.ui.components.AutoTranslatedText
+import com.example.todolist.ui.components.AutoTranslatedTemplate
+import com.example.todolist.ui.components.translatedUiString
 
 import android.Manifest
+import android.accounts.AccountManager
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -58,6 +63,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -67,12 +73,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.todolist.model.AppLanguage
 import com.example.todolist.model.BorderStyleMode
+import com.example.todolist.model.BuiltInTaskCategories
 import com.example.todolist.model.ColorblindMode
 import com.example.todolist.model.CornerStyleMode
 import com.example.todolist.model.FontScaleMode
 import com.example.todolist.model.LayoutDensityMode
+import com.example.todolist.model.LightSensorThreshold
 import com.example.todolist.model.ProStatus
-import com.example.todolist.model.SubscriptionPlan
+import com.example.todolist.model.ProximitySensorAction
+import com.example.todolist.model.QuickTaskTemplates
+import com.example.todolist.model.ShakeSecondAction
+import com.example.todolist.model.ShakeSensitivity
 import com.example.todolist.model.TodoTask
 import com.example.todolist.model.UserAccount
 import com.example.todolist.ui.components.ThemePreviewCard
@@ -84,9 +95,30 @@ import com.example.todolist.ui.theme.DangerRed
 import com.example.todolist.ui.theme.TaskColorChoices
 import com.example.todolist.ui.theme.adaptColorForColorblindMode
 import com.example.todolist.ui.theme.appTextFieldColors
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import com.example.todolist.data.TodoDatabaseHelper
+import com.example.todolist.data.remote.SecureSyncStore
+import com.example.todolist.data.remote.SyncAccountStatus
+import com.example.todolist.data.remote.TaskSyncClient
+import com.example.todolist.model.TaskSyncState
 import com.example.todolist.util.LocalizedStrings
 import com.example.todolist.util.NotificationHelper
+import com.example.todolist.util.VoiceAndShareHelper
 import com.example.todolist.util.exportTasksBackupString
+import com.example.todolist.util.hasAccelerometerSensor
+import com.example.todolist.util.hasLightSensor
+import com.example.todolist.util.hasProximitySensor
+import com.example.todolist.widget.FocusStreakWidgetProvider
+import com.example.todolist.widget.MonthCalendarWidgetProvider
+import com.example.todolist.widget.TodayWidgetProvider
+import com.example.todolist.widget.WidgetColorStyle
+import com.example.todolist.widget.WidgetPreferencesStore
+import com.example.todolist.widget.WidgetUpdater
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun SettingsAndPreferencesTab(
@@ -110,8 +142,21 @@ fun SettingsAndPreferencesTab(
     layoutDensityMode: LayoutDensityMode = LayoutDensityMode.COMFORTABLE,
     hapticFeedbackEnabled: Boolean = true,
     privacyBlurMode: Boolean = false,
+    shakeSensorEnabled: Boolean = true,
+    shakeSensitivity: ShakeSensitivity = ShakeSensitivity.MEDIUM,
+    shakeSecondAction: ShakeSecondAction = ShakeSecondAction.FILL_QUICK_TASK,
+    shakeQuickTemplateId: String = "personal_task",
+    shakeCustomQuickTaskTitle: String = "",
+    shakeCustomQuickTaskCategory: String = "Personal",
+    autoLightThemeSensorEnabled: Boolean = false,
+    lightSensorThreshold: LightSensorThreshold = LightSensorThreshold.NORMAL,
+    liveAmbientLux: Float? = null,
+    proximitySensorEnabled: Boolean = false,
+    proximitySensorAction: ProximitySensorAction = ProximitySensorAction.TOGGLE_PRIVACY_BLUR,
+    liveProximityNear: Boolean = false,
     proStatus: ProStatus = ProStatus(),
     onOpenProPaywall: (String) -> Unit = {},
+    onLinkWithGoogle: (String, String?) -> Unit = { _, _ -> },
     onUpdateUserPin: (String?) -> Unit = {},
     onExportJsonUri: (Uri) -> Unit = {},
     onImportJsonUri: (Uri) -> Unit = {},
@@ -134,11 +179,26 @@ fun SettingsAndPreferencesTab(
     onSelectLayoutDensityMode: (LayoutDensityMode) -> Unit = {},
     onToggleHapticFeedback: (Boolean) -> Unit = {},
     onTogglePrivacyBlur: (Boolean) -> Unit = {},
+    onToggleShakeSensor: (Boolean) -> Unit = {},
+    onSelectShakeSensitivity: (ShakeSensitivity) -> Unit = {},
+    onSelectShakeSecondAction: (ShakeSecondAction) -> Unit = {},
+    onSelectShakeQuickTemplate: (String) -> Unit = {},
+    onUpdateShakeCustomQuickTask: (String, String) -> Unit = { _, _ -> },
+    onSimulatePhoneShake: () -> Unit = {},
+    onToggleAutoLightThemeSensor: (Boolean) -> Unit = {},
+    onSelectLightSensorThreshold: (LightSensorThreshold) -> Unit = {},
+    onToggleProximitySensor: (Boolean) -> Unit = {},
+    onSelectProximitySensorAction: (ProximitySensorAction) -> Unit = {},
+    onSimulateProximityTrigger: () -> Unit = {},
     onImportBackupTasks: (String) -> Int = { 0 },
+    onTasksSynced: () -> Unit = {},
     onResetDefaultPreferences: () -> Unit,
     onLogout: () -> Unit
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val dbHelper = remember(context) { TodoDatabaseHelper(context) }
+    val syncStore = remember(context) { SecureSyncStore(context) }
     val activeTasks = tasks.filter { !it.isDeleted }
     val completed = activeTasks.count { it.isCompleted }
     val pending = activeTasks.size - completed
@@ -146,8 +206,32 @@ fun SettingsAndPreferencesTab(
     var showLanguageDropdownList by remember { mutableStateOf(false) }
     var languageSearchQuery by remember { mutableStateOf("") }
     var showPinDialog by remember { mutableStateOf(false) }
+    var showDataDisclosure by remember { mutableStateOf(false) }
     var draftPinCode by remember { mutableStateOf("") }
     var pinDialogError by remember { mutableStateOf("") }
+
+    var syncRefreshTrigger by remember { mutableIntStateOf(0) }
+    val pendingSyncTasksCount = remember(tasks, syncRefreshTrigger) {
+        tasks.count { it.syncState != TaskSyncState.SYNCED.code }
+    }
+    val syncSnapshot = remember(user.id, pendingSyncTasksCount, syncRefreshTrigger) {
+        syncStore.buildSnapshot(user.id, pendingSyncTasksCount)
+    }
+    var showSyncConfigDialog by remember { mutableStateOf(false) }
+    var showDeleteRemoteAccountConfirm by remember { mutableStateOf(false) }
+    var draftServerUrl by remember(user.id, syncSnapshot.serverUrl) {
+        mutableStateOf(syncSnapshot.serverUrl)
+    }
+    var draftRemoteEmail by remember(user.id, syncSnapshot.remoteEmail) {
+        mutableStateOf(syncSnapshot.remoteEmail.ifBlank { user.email })
+    }
+    var draftRemotePassword by remember { mutableStateOf("") }
+    var isRemoteRegisterMode by remember { mutableStateOf(false) }
+    var isSyncBusy by remember { mutableStateOf(false) }
+    var syncFeedbackMessage by remember { mutableStateOf<String?>(null) }
+    var selectedWidgetStyle by remember(context) {
+        mutableStateOf(WidgetPreferencesStore.getColorStyle(context))
+    }
 
     val currentLanguageObj: AppLanguage = remember(selectedLanguageCode) {
         AppLanguage.fromCode(selectedLanguageCode)
@@ -199,522 +283,773 @@ fun SettingsAndPreferencesTab(
         }
     }
 
+    var showGoogleLinkManualDialog by remember { mutableStateOf(false) }
+    var draftGoogleLinkEmail by remember { mutableStateOf("") }
+    val isGoogleLinkedProfile = remember(user.email, syncRefreshTrigger) {
+        user.email.endsWith("@gmail.com", ignoreCase = true) ||
+            user.email.endsWith("@googlemail.com", ignoreCase = true) ||
+            syncStore.getLinkedGoogleEmail(user.id).isNotBlank()
+    }
+    val linkedGoogleEmailDisplay = remember(user.email, syncRefreshTrigger) {
+        syncStore.getLinkedGoogleEmail(user.id).ifBlank {
+            if (!user.email.endsWith("@local.invalid")) user.email else ""
+        }
+    }
+
+    val googleLinkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val selectedEmail = result.data
+                ?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+                ?.trim()
+                .orEmpty()
+            if (selectedEmail.isNotBlank()) {
+                onLinkWithGoogle(selectedEmail, null)
+                syncRefreshTrigger++
+            }
+        } else {
+            showGoogleLinkManualDialog = true
+        }
+    }
+
+    fun launchGoogleLinkFlow() {
+        runCatching {
+            @Suppress("DEPRECATION")
+            val intent = AccountManager.newChooseAccountIntent(
+                null,
+                null,
+                arrayOf("com.google"),
+                null,
+                null,
+                null,
+                null
+            )
+            googleLinkLauncher.launch(intent)
+        }.onFailure {
+            showGoogleLinkManualDialog = true
+        }
+    }
+
+    var selectedSectionTab by remember { mutableIntStateOf(0) }
+    val distinctFamilies = remember { AvailableThemes.distinctBy { it.familyId } }
+    var selectedPaletteFamilyId by remember(theme.familyId) {
+        mutableStateOf(theme.familyId)
+    }
+    var showAllPaletteFamilies by remember { mutableStateOf(false) }
+    var expandEnvironmentBlock by remember { mutableStateOf(false) }
+    var expandAccessibilityBlock by remember { mutableStateOf(false) }
+
+    val activeAccessibilityCount = remember(
+        colorblindMode,
+        fontScaleMode,
+        highContrastEnabled,
+        dyslexiaFriendlyEnabled,
+        leftHandedMode,
+        reduceMotion,
+        largeTouchTargets,
+        zenFocusMode,
+        privacyBlurMode
+    ) {
+        listOf(
+            colorblindMode != ColorblindMode.NONE,
+            fontScaleMode != FontScaleMode.NORMAL,
+            highContrastEnabled,
+            dyslexiaFriendlyEnabled,
+            leftHandedMode,
+            reduceMotion,
+            largeTouchTargets,
+            zenFocusMode,
+            privacyBlurMode
+        ).count { it }
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(theme.spacingDp.dp),
-        contentPadding = PaddingValues(top = 20.dp, bottom = 95.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(top = 16.dp, bottom = 96.dp)
     ) {
-        // Encabezado
+        // ==================== 1. CABECERA Y TARJETA COMPACTA DE PERFIL ====================
         item {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.Start
-            ) {
-                Text(
-                    text = strings.settingsHeaderTitle,
-                    fontSize = 25.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = theme.textPrimary
-                )
-                Text(
-                    text = strings.settingsHeaderSubtitle,
-                    fontSize = 13.sp,
-                    color = theme.textSecondary
-                )
-            }
-        }
-
-        // ==================== TARJETA TODOLIST PRO / PASE RECOMPENSADO 24H ====================
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(theme.cornerRadiusDp.dp),
-                colors = CardDefaults.cardColors(containerColor = theme.cardColor),
-                border = BorderStroke(1.5.dp, theme.primaryAccent),
-                elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(theme.primaryAccent),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Default.WorkspacePremium,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = if (proStatus.hasProAccess) "⭐ ToDoList Pro Activo" else "ToDoList Plan Gratuito",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = theme.textPrimary
-                            )
-                            val statusDesc = when {
-                                proStatus.plan != SubscriptionPlan.FREE ->
-                                    "${proStatus.plan.labelEs} (${proStatus.plan.priceTag})"
-                                proStatus.isRewardedActive -> {
-                                    val minsLeft = ((proStatus.rewardedUnlockUntilMillis - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
-                                    val hoursLeft = minsLeft / 60
-                                    "🎁 Pase 24h activo (${hoursLeft}h ${minsLeft % 60}m restantes)"
-                                }
-                                else -> "Desbloquea Kanban, PIN, .JSON y Fotos gratis por 24h o con Pro"
-                            }
-                            Text(
-                                text = statusDesc,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (proStatus.hasProAccess) AccentGreen else theme.textSecondary
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    Button(
-                        onClick = { onOpenProPaywall("Suscripción ToDoList Pro / Pase 24h") },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = theme.primaryAccent),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (proStatus.hasProAccess) "Ver Plan" else "Mejorar ⭐",
-                            fontSize = 12.sp,
+                            text = strings.settingsHeaderTitle,
+                            fontSize = 24.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = Color.White
-                        )
-                    }
-                }
-            }
-        }
-
-        // Tarjeta de Perfil, Foto, Bóveda PIN y Respaldo Rápido (.JSON y Portapapeles)
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(theme.cornerRadiusDp.dp),
-                colors = CardDefaults.cardColors(containerColor = theme.cardColor),
-                border = sectionBorder,
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    UserAvatarComponent(
-                        name = user.name,
-                        imagePath = user.profileImagePath,
-                        backgroundColor = theme.primaryAccent,
-                        size = 86.dp,
-                        fontSize = 34.sp,
-                        showEditBadge = true,
-                        onClick = onPickProfilePhoto
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Text(
-                        text = user.name,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = theme.textPrimary
-                    )
-                    Text(text = user.email, fontSize = 13.sp, color = theme.textSecondary)
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = onPickProfilePhoto,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, theme.primaryAccent)
-                        ) {
-                            Icon(
-                                Icons.Default.Edit,
-                                contentDescription = null,
-                                tint = theme.primaryAccent,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                strings.changePhoto,
-                                color = theme.primaryAccent,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        if (!user.profileImagePath.isNullOrBlank()) {
-                            TextButton(onClick = onRemoveProfilePhoto) {
-                                Text(strings.removePhoto, color = DangerRed, fontSize = 12.sp)
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // Bóveda de Seguridad con PIN de 4 dígitos
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = theme.bgColor,
-                        border = sectionBorder,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    Icons.Default.Lock,
-                                    contentDescription = null,
-                                    tint = if (!user.pinCode.isNullOrBlank()) AccentGreen else theme.primaryAccent,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column {
-                                    AutoTranslatedText(text = "Bóveda PIN de 4 Dígitos",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = theme.textPrimary
-                                    )
-                                    Text(
-                                        text = if (!user.pinCode.isNullOrBlank())
-                                            "🔒 Perfil protegido con PIN al cambiar cuenta"
-                                        else
-                                            "Sin PIN configurado",
-                                        fontSize = 11.sp,
-                                        color = theme.textSecondary
-                                    )
-                                }
-                            }
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (!user.pinCode.isNullOrBlank()) {
-                                    TextButton(
-                                        onClick = {
-                                            onUpdateUserPin(null)
-                                            Toast.makeText(
-                                                context,
-                                                "PIN eliminado del perfil",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
-                                    ) {
-                                        AutoTranslatedText("Quitar", color = DangerRed, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                                FilledTonalButton(
-                                    onClick = {
-                                        if (!proStatus.hasProAccess) {
-                                            onOpenProPaywall("Bóveda PIN de 4 Dígitos")
-                                        } else {
-                                            draftPinCode = user.pinCode.orEmpty()
-                                            pinDialogError = ""
-                                            showPinDialog = true
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = if (!user.pinCode.isNullOrBlank()) "Cambiar PIN" else "Activar PIN ⭐",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Surface(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape((theme.cornerRadiusDp - 4).coerceAtLeast(6).dp),
-                            color = theme.bgColor,
-                            border = sectionBorder
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    text = "$completed",
-                                    fontSize = 22.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = AccentGreen
-                                )
-                                Text(
-                                    text = strings.completedLabel,
-                                    fontSize = 12.sp,
-                                    color = theme.textSecondary
-                                )
-                            }
-                        }
-
-                        Surface(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape((theme.cornerRadiusDp - 4).coerceAtLeast(6).dp),
-                            color = theme.bgColor,
-                            border = sectionBorder
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    text = "$pending",
-                                    fontSize = 22.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = theme.primaryAccent
-                                )
-                                Text(
-                                    text = strings.pendingLabel,
-                                    fontSize = 12.sp,
-                                    color = theme.textSecondary
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                val backupData = exportTasksBackupString(tasks)
-                                clipboard?.setPrimaryClip(ClipData.newPlainText("ToDoListBackup", backupData))
-                                Toast.makeText(
-                                    context,
-                                    "Respaldo de ${activeTasks.size} tareas copiado al portapapeles",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            AutoTranslatedText("Copiar Respaldo", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                val raw = clipboard?.primaryClip?.getItemAt(0)?.text?.toString() ?: ""
-                                val count = onImportBackupTasks(raw)
-                                if (count > 0) {
-                                    Toast.makeText(
-                                        context,
-                                        "¡Se importaron $count tareas desde el portapapeles!",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                } else {
-                                    Toast.makeText(
-                                        context,
-                                        "No se encontró un respaldo válido en el portapapeles",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            AutoTranslatedText("Pegar Respaldo", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // Exportar e Importar en Archivo Físico .JSON
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                if (!proStatus.hasProAccess) {
-                                    onOpenProPaywall("Exportación en Archivo Físico .JSON")
-                                } else {
-                                    exportJsonLauncher.launch("respaldo_todolist_${user.name.lowercase().replace(" ", "_")}.json")
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = theme.primaryAccent)
-                        ) {
-                            Icon(Icons.Default.FileDownload, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            AutoTranslatedText("Guardar .JSON ⭐", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                if (!proStatus.hasProAccess) {
-                                    onOpenProPaywall("Importación desde Archivo Físico .JSON")
-                                } else {
-                                    importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, theme.primaryAccent)
-                        ) {
-                            Icon(Icons.Default.FileUpload, contentDescription = null, tint = theme.primaryAccent, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            AutoTranslatedText("Abrir .JSON ⭐", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = theme.primaryAccent)
-                        }
-                    }
-                }
-            }
-        }
-
-        // ==================== BLOQUE 1: PREFERENCIAS DE ANDROID DATASTORE ====================
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(theme.cornerRadiusDp.dp),
-                colors = CardDefaults.cardColors(containerColor = theme.cardColor),
-                border = sectionBorder,
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Column {
-                        Text(
-                            text = strings.dataStoreSectionTitle,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = theme.primaryAccent
+                            color = theme.textPrimary
                         )
                         Text(
-                            text = strings.dataStoreSectionSubtitle,
+                            text = strings.settingsHeaderSubtitle,
                             fontSize = 12.sp,
                             color = theme.textSecondary
                         )
                     }
 
-                    HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.3f))
-
-                    // 1. Estado de Sesión Persistente
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = theme.secondaryAccent,
+                        border = sectionBorder,
+                        modifier = Modifier.clickable { showDataDisclosure = true }
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(AccentGreen.copy(alpha = 0.15f)),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Default.CheckCircle,
+                                Icons.Default.Lock,
                                 contentDescription = null,
-                                tint = AccentGreen,
-                                modifier = Modifier.size(22.dp)
+                                tint = theme.primaryAccent,
+                                modifier = Modifier.size(14.dp)
                             )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${strings.sessionPersistenceTitle} (ID #${user.id})",
-                                fontSize = 14.sp,
+                            Spacer(modifier = Modifier.width(5.dp))
+                            AutoTranslatedText(
+                                text = "Privacidad",
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = theme.textPrimary
-                            )
-                            Text(
-                                text = strings.sessionPersistenceActiveDesc,
-                                fontSize = 12.sp,
-                                color = theme.textSecondary
+                                color = theme.primaryAccent
                             )
                         }
                     }
+                }
 
-                    HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.3f))
-
-                    // 2. Selector e Interruptor de Modo Claro y Oscuro
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Tarjeta de Perfil Compacta y Ordenada
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(theme.cornerRadiusDp.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.cardColor),
+                    border = sectionBorder,
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            UserAvatarComponent(
+                                name = user.name,
+                                imagePath = user.profileImagePath,
+                                backgroundColor = theme.primaryAccent,
+                                size = 62.dp,
+                                fontSize = 25.sp,
+                                showEditBadge = true,
+                                onClick = onPickProfilePhoto
+                            )
+
+                            Spacer(modifier = Modifier.width(14.dp))
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = user.name,
+                                        fontSize = 19.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = theme.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isGoogleLinkedProfile) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = AccentGreen.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = "G • Google",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = AccentGreen,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Text(
+                                    text = if (user.email.endsWith("@local.invalid"))
+                                        translatedUiString("Perfil local en este dispositivo")
+                                    else
+                                        user.email,
+                                    fontSize = 12.sp,
+                                    color = theme.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+
+                                Spacer(modifier = Modifier.height(6.dp))
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = AccentGreen.copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            text = "✓ $completed ${strings.completedLabel}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AccentGreen,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = theme.secondaryAccent
+                                    ) {
+                                        Text(
+                                            text = "⏳ $pending ${strings.pendingLabel}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = theme.primaryAccent,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.25f))
+
+                        // Barra rápida de acciones del perfil (Foto, PIN y Cambiar Cuenta)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = onPickProfilePhoto,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, theme.surfaceBorder),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Edit,
+                                    contentDescription = null,
+                                    tint = theme.primaryAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = strings.changePhoto,
+                                    color = theme.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    draftPinCode = ""
+                                    pinDialogError = ""
+                                    showPinDialog = true
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (!user.pinCode.isNullOrBlank()) AccentGreen else theme.surfaceBorder
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = if (!user.pinCode.isNullOrBlank()) AccentGreen else theme.primaryAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                AutoTranslatedText(
+                                    text = if (!user.pinCode.isNullOrBlank()) "PIN Activo" else "PIN 🔒",
+                                    color = if (!user.pinCode.isNullOrBlank()) AccentGreen else theme.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+
+                            FilledTonalButton(
+                                onClick = onLogout,
+                                modifier = Modifier
+                                    .weight(1.1f)
+                                    .height(40.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = theme.secondaryAccent,
+                                    contentColor = theme.primaryAccent
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Person,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                AutoTranslatedText(
+                                    text = "Cambiar cuenta",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        if (!user.profileImagePath.isNullOrBlank() || !user.pinCode.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                if (!user.profileImagePath.isNullOrBlank()) {
+                                    TextButton(
+                                        onClick = onRemoveProfilePhoto,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(strings.removePhoto, color = DangerRed, fontSize = 11.sp)
+                                    }
+                                }
+                                if (!user.pinCode.isNullOrBlank()) {
+                                    TextButton(
+                                        onClick = {
+                                            onUpdateUserPin(null)
+                                            Toast.makeText(context, "PIN eliminado del perfil", Toast.LENGTH_SHORT).show()
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        AutoTranslatedText("Quitar PIN", color = DangerRed, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ==================== BARRA DE CATEGORÍAS DE AJUSTES (NAVEGACIÓN LIMPIA) ====================
+                val sectionTabs = listOf(
+                    0 to "✨ Todo",
+                    1 to "☁️ Cuenta y Respaldo",
+                    2 to "🎨 Apariencia y Temas",
+                    3 to "📱 Widgets e Idioma",
+                    4 to "♿ Accesibilidad",
+                    5 to "Sensores"
+                )
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(sectionTabs, key = { it.first }) { (tabIdx, tabLabel) ->
+                        val selected = selectedSectionTab == tabIdx
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (selected) theme.primaryAccent else theme.cardColor,
+                            border = if (selected) null else sectionBorder,
+                            modifier = Modifier.clickable { selectedSectionTab = tabIdx }
+                        ) {
+                            AutoTranslatedText(
+                                text = tabLabel,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (selected) Color.White else theme.textPrimary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // ==================== SECCIÓN 1: CUENTA GOOGLE, OTROS DISPOSITIVOS Y RESPALDOS ====================
+        if (selectedSectionTab == 0 || selectedSectionTab == 1) {
+            item {
+                val statusLabel = when (syncSnapshot.status) {
+                    SyncAccountStatus.LOCAL_ONLY -> "Guardado seguro en este teléfono"
+                    SyncAccountStatus.PENDING -> "Sincronización automática activa"
+                    SyncAccountStatus.SYNCED -> "Conectado y al día"
+                    SyncAccountStatus.ERROR -> "Sin conexión (guardado en tu teléfono)"
+                    SyncAccountStatus.SESSION_EXPIRED -> "Vuelve a iniciar sesión para sincronizar"
+                }
+                val statusColor = when (syncSnapshot.status) {
+                    SyncAccountStatus.LOCAL_ONLY, SyncAccountStatus.PENDING -> theme.primaryAccent
+                    SyncAccountStatus.SYNCED -> AccentGreen
+                    SyncAccountStatus.ERROR, SyncAccountStatus.SESSION_EXPIRED -> DangerRed
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(theme.cornerRadiusDp.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.cardColor),
+                    border = sectionBorder,
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                AutoTranslatedText(
+                                    text = "☁️ Cuenta, Google y Respaldos",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = theme.primaryAccent
+                                )
+                                AutoTranslatedText(
+                                    text = statusLabel,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = statusColor
+                                )
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = statusColor.copy(alpha = 0.14f)
+                            ) {
+                                AutoTranslatedText(
+                                    text = when (syncSnapshot.status) {
+                                        SyncAccountStatus.LOCAL_ONLY -> "En tu teléfono"
+                                        SyncAccountStatus.PENDING -> "Auto"
+                                        SyncAccountStatus.SYNCED -> "Al día"
+                                        SyncAccountStatus.ERROR -> "Local"
+                                        SyncAccountStatus.SESSION_EXPIRED -> "Sesión"
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = statusColor,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+
+                        // 1. Vinculación rápida en 1 toque con Google
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = theme.bgColor,
+                            border = sectionBorder,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { launchGoogleLinkFlow() }
                         ) {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        GoogleBrandGIcon(modifier = Modifier.size(18.dp))
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column {
+                                        AutoTranslatedText(
+                                            text = if (isGoogleLinkedProfile && linkedGoogleEmailDisplay.isNotBlank())
+                                                "Vinculado con Google"
+                                            else
+                                                "Vincular este perfil con Google",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = theme.textPrimary
+                                        )
+                                        Text(
+                                            text = if (isGoogleLinkedProfile && linkedGoogleEmailDisplay.isNotBlank())
+                                                linkedGoogleEmailDisplay
+                                            else
+                                                translatedUiString("Asocia tus tareas a tu correo @gmail.com"),
+                                            fontSize = 11.sp,
+                                            color = if (isGoogleLinkedProfile) AccentGreen else theme.textSecondary,
+                                            fontWeight = if (isGoogleLinkedProfile) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    }
+                                }
+
+                                AutoTranslatedText(
+                                    text = if (isGoogleLinkedProfile) "Cambiar" else "Vincular →",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (isGoogleLinkedProfile) AccentGreen else theme.primaryAccent
+                                )
+                            }
+                        }
+
+                        // 2. Pasar tareas a otro celular en 1 toque
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    if (activeTasks.isEmpty()) {
+                                        Toast.makeText(
+                                            context,
+                                            "Aún no tienes tareas para enviar",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        VoiceAndShareHelper.shareAllTasksBackupViaIntent(
+                                            context = context,
+                                            userName = user.name,
+                                            tasks = tasks
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 46.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = theme.primaryAccent),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                AutoTranslatedText(
+                                    text = "📲 Enviar a otro celular",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1
+                                )
+                            }
+
+                            FilledTonalButton(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    val rawClip = clipboard?.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+                                    if (rawClip.startsWith("TODOLIST_BACKUP")) {
+                                        val count = onImportBackupTasks(rawClip)
+                                        if (count > 0) {
+                                            Toast.makeText(
+                                                context,
+                                                "📥 ¡Se recibieron $count tareas automáticamente!",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    } else {
+                                        importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 46.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                AutoTranslatedText(
+                                    text = "📥 Recibir tareas",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        // 3. Respaldo en Archivo .JSON / Google Drive y Portapapeles (Unificado en un solo bloque limpio)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    exportJsonLauncher.launch("respaldo_todolist_${user.name.lowercase().replace(" ", "_")}.json")
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 42.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, theme.primaryAccent),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Default.FileDownload, contentDescription = null, tint = theme.primaryAccent, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                AutoTranslatedText("Guardar .JSON / Drive", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = theme.primaryAccent, maxLines = 1)
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 42.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, theme.surfaceBorder),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Default.FileUpload, contentDescription = null, tint = theme.primaryAccent, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                AutoTranslatedText("Abrir .JSON / Drive", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = theme.textPrimary, maxLines = 1)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    val backupData = exportTasksBackupString(tasks)
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("ToDoListBackup", backupData))
+                                    Toast.makeText(
+                                        context,
+                                        "Respaldo de ${activeTasks.size} tareas copiado al portapapeles",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(theme.secondaryAccent),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (isDarkMode) Icons.Default.DarkMode
-                                        else Icons.Default.LightMode,
-                                        contentDescription = null,
-                                        tint = theme.primaryAccent,
-                                        modifier = Modifier.size(22.dp)
-                                    )
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                AutoTranslatedText("Copiar al portapapeles", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+
+                            TextButton(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    val raw = clipboard?.primaryClip?.getItemAt(0)?.text?.toString() ?: ""
+                                    val count = onImportBackupTasks(raw)
+                                    if (count > 0) {
+                                        Toast.makeText(context, "¡Se importaron $count tareas desde el portapapeles!", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "No se encontró un respaldo válido en el portapapeles", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                AutoTranslatedText("Pegar del portapapeles", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        // 4. Sincronización automática en la nube
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = theme.bgColor,
+                            border = sectionBorder,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    draftServerUrl = syncSnapshot.serverUrl
+                                    draftRemoteEmail = syncSnapshot.remoteEmail.ifBlank {
+                                        linkedGoogleEmailDisplay.ifBlank { user.email }
+                                    }
+                                    draftRemotePassword = ""
+                                    syncFeedbackMessage = null
+                                    showSyncConfigDialog = true
                                 }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column {
-                                    Text(
-                                        text = strings.darkModeTitle,
-                                        fontSize = 15.sp,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    AutoTranslatedText(
+                                        text = if (syncSnapshot.isAuthenticated)
+                                            "☁️ Cuenta en nube: ${syncSnapshot.remoteEmail}"
+                                        else
+                                            "☁️ Sincronización automática en la nube",
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = theme.textPrimary
                                     )
-                                    Text(
-                                        text = strings.darkModeSubtitle(isDarkMode),
-                                        fontSize = 12.sp,
+                                    AutoTranslatedText(
+                                        text = if (syncSnapshot.isAuthenticated)
+                                            "Tus tareas se actualizan solas en segundo plano"
+                                        else
+                                            "Opcional • Conecta tu cuenta para sincronizar por internet",
+                                        fontSize = 11.sp,
                                         color = theme.textSecondary
                                     )
                                 }
+
+                                AutoTranslatedText(
+                                    text = if (syncSnapshot.isAuthenticated) "Gestionar" else "Conectar →",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = theme.primaryAccent
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ==================== SECCIÓN 2: APARIENCIA, PALETAS COMPACTAS (50) Y MARCOS ====================
+        if (selectedSectionTab == 0 || selectedSectionTab == 2) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(theme.cornerRadiusDp.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.cardColor),
+                    border = sectionBorder,
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                AutoTranslatedText(
+                                    text = "🎨 Apariencia y Paletas de Color",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = theme.primaryAccent
+                                )
+                                AutoTranslatedTemplate(
+                                    "Activa: {0} ({1})",
+                                    theme.name,
+                                    if (isDarkMode) strings.darkModeOption else strings.lightModeOption,
+                                    fontSize = 12.sp,
+                                    color = theme.textSecondary
+                                )
                             }
 
                             Switch(
@@ -727,6 +1062,7 @@ fun SettingsAndPreferencesTab(
                             )
                         }
 
+                        // Selector rápido Modo Claro / Modo Oscuro
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -743,7 +1079,7 @@ fun SettingsAndPreferencesTab(
                                     .clickable { onToggleDarkMode(false) }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(vertical = 10.dp),
+                                    modifier = Modifier.padding(vertical = 9.dp),
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -756,7 +1092,7 @@ fun SettingsAndPreferencesTab(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = strings.lightModeOption,
-                                        fontSize = 13.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (!isDarkMode) Color.White else theme.textSecondary
                                     )
@@ -771,7 +1107,7 @@ fun SettingsAndPreferencesTab(
                                     .clickable { onToggleDarkMode(true) }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(vertical = 10.dp),
+                                    modifier = Modifier.padding(vertical = 9.dp),
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -784,101 +1120,586 @@ fun SettingsAndPreferencesTab(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = strings.darkModeOption,
-                                        fontSize = 13.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (isDarkMode) Color.White else theme.textSecondary
                                     )
                                 }
                             }
                         }
-                    }
 
-                    HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.3f))
+                        HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.25f))
 
-                    // 3. Activar / Desactivar Notificaciones + Botón de Prueba Local
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Selector Compacto de las 8 Familias de Paletas (Incluyendo las 3 familias Cristalinas)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
+                            AutoTranslatedText(
+                                text = if (isDarkMode) "80 Paletas Oscuras (Incluye Cristalinas)" else "80 Paletas Claras (Incluye Cristalinas)",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.textPrimary
+                            )
+                            TextButton(
+                                onClick = { showAllPaletteFamilies = !showAllPaletteFamilies },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(theme.secondaryAccent),
-                                    contentAlignment = Alignment.Center
+                                AutoTranslatedText(
+                                    text = if (showAllPaletteFamilies) "Compactar ▲" else "Ver las 8 filas ▼",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.primaryAccent
+                                )
+                            }
+                        }
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(distinctFamilies, key = { it.familyId }) { family ->
+                                val isSelectedFamily = !showAllPaletteFamilies && selectedPaletteFamilyId == family.familyId
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = if (isSelectedFamily) theme.primaryAccent else theme.bgColor,
+                                    border = if (isSelectedFamily) null else sectionBorder,
+                                    modifier = Modifier.clickable {
+                                        selectedPaletteFamilyId = family.familyId
+                                        showAllPaletteFamilies = false
+                                    }
                                 ) {
-                                    Icon(
-                                        imageVector = if (notificationsEnabled)
-                                            Icons.Default.NotificationsActive
-                                        else Icons.Default.NotificationsOff,
-                                        contentDescription = null,
-                                        tint = theme.primaryAccent,
-                                        modifier = Modifier.size(22.dp)
+                                    AutoTranslatedText(
+                                        text = family.familyLabel,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSelectedFamily) Color.White else theme.textPrimary,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column {
-                                    Text(
-                                        text = strings.notificationsTitle,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = theme.textPrimary
-                                    )
-                                    Text(
-                                        text = strings.notificationsSubtitle(notificationsEnabled),
+                            }
+                        }
+
+                        val familiesToDisplay = if (showAllPaletteFamilies) {
+                            distinctFamilies
+                        } else {
+                            distinctFamilies.filter { it.familyId == selectedPaletteFamilyId }
+                                .ifEmpty { listOf(distinctFamilies.first()) }
+                        }
+
+                        familiesToDisplay.forEach { family ->
+                            val familyPalettes = AvailableThemes.filter {
+                                it.familyId == family.familyId && it.isDark == isDarkMode
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (showAllPaletteFamilies) {
+                                    AutoTranslatedText(
+                                        text = family.familyLabel,
                                         fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
                                         color = theme.textSecondary
                                     )
                                 }
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(familyPalettes, key = { it.id }) { itemTheme ->
+                                        ThemePreviewCard(
+                                            itemTheme = itemTheme,
+                                            isSelected = itemTheme.id == theme.id,
+                                            onClick = { onSelectTheme(itemTheme.id) },
+                                            colorblindMode = colorblindMode,
+                                            highContrast = highContrastEnabled,
+                                            dyslexiaFriendly = dyslexiaFriendlyEnabled,
+                                            largeTouchTargets = largeTouchTargets,
+                                            borderStyleMode = borderStyleMode,
+                                            cornerStyleMode = cornerStyleMode,
+                                            layoutDensityMode = layoutDensityMode
+                                        )
+                                    }
+                                }
                             }
-
-                            Switch(
-                                checked = notificationsEnabled,
-                                onCheckedChange = { onToggleNotifications(it) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = theme.primaryAccent
-                                )
-                            )
                         }
 
-                        if (notificationsEnabled) {
-                            FilledTonalButton(
-                                onClick = {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        val sent = NotificationHelper.sendTestNotification(context, user.name)
-                                        if (!sent) {
-                                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                        } else {
-                                            Toast.makeText(context, "¡Notificación enviada a la barra de estado!", Toast.LENGTH_SHORT).show()
-                                        }
-                                    } else {
-                                        NotificationHelper.sendTestNotification(context, user.name)
-                                        Toast.makeText(context, "¡Notificación enviada a la barra de estado!", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(10.dp)
+                        HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.25f))
+
+                        // Sub-sección plegable para Bordes, Esquinas y Densidad Visual
+                        val showEnvControls = selectedSectionTab == 2 || expandEnvironmentBlock
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = theme.bgColor,
+                            border = sectionBorder,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { expandEnvironmentBlock = !expandEnvironmentBlock }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                        Text(copy.testNotification, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = resolveSettingsCopy(copy.environmentTitle, copy.autoTranslate),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = theme.textPrimary
+                                    )
+                                    AutoTranslatedText(
+                                        text = "Bordes, forma de esquinas y densidad de tarjetas",
+                                        fontSize = 11.sp,
+                                        color = theme.textSecondary
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (showEnvControls) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = theme.primaryAccent
+                                )
+                            }
+                        }
+
+                        if (showEnvControls) {
+                            // A. Intensidad de los Bordes / Marcos (Nulo, Suave, Medio, Fuerte)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = resolveSettingsCopy(copy.borderTitle, copy.autoTranslate),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.textPrimary
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    BorderStyleMode.entries.forEach { mode ->
+                                        val selected = borderStyleMode == mode
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (selected) theme.primaryAccent else theme.bgColor,
+                                            border = if (mode == BorderStyleMode.NONE && !selected) null else BorderStroke(
+                                                width = if (selected) 2.dp else 1.dp,
+                                                color = if (selected) theme.primaryAccent else theme.surfaceBorder.copy(alpha = 0.5f)
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable { onSelectBorderStyleMode(mode) }
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                Text(
+                                                    text = resolveSettingsCopy(copy.borderLabels.getValue(mode), copy.autoTranslate),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = if (selected) Color.White else theme.textPrimary,
+                                                    maxLines = 1
+                                                )
+                                                Text(
+                                                    text = if (mode == BorderStyleMode.NONE) "0 dp" else "${mode.widthDp} dp",
+                                                    fontSize = 9.sp,
+                                                    color = if (selected) Color.White.copy(alpha = 0.85f) else theme.textSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // B. Forma de Esquinas de Tarjetas
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = resolveSettingsCopy(copy.cornerTitle, copy.autoTranslate),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.textPrimary
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CornerStyleMode.entries.forEach { corner ->
+                                        val selected = cornerStyleMode == corner
+                                        Surface(
+                                            shape = RoundedCornerShape(corner.radiusDp.dp),
+                                            color = if (selected) theme.primaryAccent else theme.bgColor,
+                                            border = sectionBorder,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable { onSelectCornerStyleMode(corner) }
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = resolveSettingsCopy(copy.cornerLabels.getValue(corner), copy.autoTranslate),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (selected) Color.White else theme.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // C. Densidad Visual
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = resolveSettingsCopy(copy.densityTitle, copy.autoTranslate),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.textPrimary
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    LayoutDensityMode.entries.forEach { density ->
+                                        val selected = layoutDensityMode == density
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (selected) theme.primaryAccent else theme.bgColor,
+                                            border = sectionBorder,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable { onSelectLayoutDensityMode(density) }
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = resolveSettingsCopy(copy.densityLabels.getValue(density), copy.autoTranslate),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (selected) Color.White else theme.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
+                }
+            }
+        }
 
-                    HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.3f))
+        // ==================== SECCIÓN 3: WIDGETS DE INICIO, IDIOMA (24) Y NOTIFICACIONES ====================
+        if (selectedSectionTab == 0 || selectedSectionTab == 3) {
+            item {
+                val previewContainerColor = when (selectedWidgetStyle) {
+                    WidgetColorStyle.SLATE_REFERENCE -> Color(0xFF232738)
+                    else -> theme.cardColor
+                }
+                val previewHeaderColor = when (selectedWidgetStyle) {
+                    WidgetColorStyle.SLATE_REFERENCE -> Color(0xFFF8FAFC)
+                    else -> theme.textPrimary
+                }
+                val previewSecondaryColor = when (selectedWidgetStyle) {
+                    WidgetColorStyle.SLATE_REFERENCE -> Color(0xFF94A3B8)
+                    else -> theme.textSecondary
+                }
+                val previewAddPillColor = when (selectedWidgetStyle) {
+                    WidgetColorStyle.SLATE_REFERENCE -> Color(0xFFB9C3F5)
+                    else -> theme.secondaryAccent
+                }
+                val previewAddIconColor = when (selectedWidgetStyle) {
+                    WidgetColorStyle.SLATE_REFERENCE -> Color(0xFF1E2336)
+                    else -> theme.primaryAccent
+                }
+                val pill1Color = when (selectedWidgetStyle) {
+                    WidgetColorStyle.SLATE_REFERENCE -> Color(0xFF57A77B)
+                    WidgetColorStyle.MONOCHROME_PALETTE -> theme.primaryAccent
+                    else -> theme.primaryAccent
+                }
+                val pill2Color = when (selectedWidgetStyle) {
+                    WidgetColorStyle.SLATE_REFERENCE -> Color(0xFF5293C8)
+                    WidgetColorStyle.MONOCHROME_PALETTE -> theme.primaryAccent.copy(alpha = 0.82f)
+                    else -> Color(0xFF5293C8)
+                }
+                val pill3Color = when (selectedWidgetStyle) {
+                    WidgetColorStyle.SLATE_REFERENCE -> Color(0xFF7978C7)
+                    WidgetColorStyle.MONOCHROME_PALETTE -> theme.primaryAccent.copy(alpha = 0.68f)
+                    else -> Color(0xFF57A77B)
+                }
 
-                    // 4. SELECTOR DE IDIOMA COMPACTO Y DESPLEGABLE (24 IDIOMAS SIN ESTORBAR)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                fun requestPinOrRefreshWidget(providerClass: Class<*>, widgetTitleEs: String) {
+                    WidgetUpdater.refreshAllWidgets(context)
+                    val appWidgetManager = AppWidgetManager.getInstance(context)
+                    val provider = ComponentName(context, providerClass)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && appWidgetManager.isRequestPinAppWidgetSupported) {
+                        val pinned = appWidgetManager.requestPinAppWidget(provider, null, null)
+                        if (!pinned) {
+                            Toast.makeText(
+                                context,
+                                "Widget '$widgetTitleEs' actualizado con tu paleta ${theme.name}. Agrégalo desde tu pantalla de inicio.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    } else {
+                        Toast.makeText(
+                            context,
+                            "Widget '$widgetTitleEs' actualizado con tu paleta ${theme.name}. Mantén pulsada tu pantalla de inicio > Widgets.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(theme.cornerRadiusDp.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.cardColor),
+                    border = sectionBorder,
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                AutoTranslatedText(
+                                    text = "📱 Widgets Interactivos (3 Tipos)",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = theme.primaryAccent
+                                )
+                                AutoTranslatedTemplate(
+                                    "Sincronizados con tu paleta: {0}",
+                                    theme.name,
+                                    fontSize = 12.sp,
+                                    color = theme.textSecondary
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    WidgetUpdater.refreshAllWidgets(context)
+                                    Toast.makeText(
+                                        context,
+                                        "Widgets actualizados con la paleta ${theme.name}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            ) {
+                                AutoTranslatedText("Refrescar", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = theme.primaryAccent)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            WidgetColorStyle.entries.forEach { style ->
+                                val isSelected = selectedWidgetStyle == style
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isSelected) theme.primaryAccent else theme.bgColor,
+                                    border = if (isSelected) null else sectionBorder,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            selectedWidgetStyle = style
+                                            WidgetPreferencesStore.setColorStyle(context, style)
+                                            WidgetUpdater.refreshAllWidgets(context)
+                                        }
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        AutoTranslatedText(
+                                            text = when (style) {
+                                                WidgetColorStyle.ACTIVE_PALETTE -> "Tu Paleta"
+                                                WidgetColorStyle.CRYSTAL_GLASS -> "💎 Cristal"
+                                                WidgetColorStyle.SLATE_REFERENCE -> "Pizarra"
+                                                WidgetColorStyle.MONOCHROME_PALETTE -> "Monocromo"
+                                            },
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (isSelected) Color.White else theme.textPrimary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Vista previa en vivo lado a lado (Calendario Mensual Visual + Agenda de Hoy con Píldoras)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = previewContainerColor,
+                                border = BorderStroke(1.dp, theme.surfaceBorder.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .weight(1.1f)
+                                    .height(166.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        AutoTranslatedText(
+                                            text = "Calendario",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = previewHeaderColor
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text("‹ ›", fontSize = 11.sp, color = previewSecondaryColor, fontWeight = FontWeight.Bold)
+                                            Surface(shape = RoundedCornerShape(50), color = previewAddPillColor) {
+                                                Text(
+                                                    text = "+",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = previewAddIconColor,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        weekdayHeadersForLanguage(currentLanguageObj).forEach { d ->
+                                            Text(text = d.take(1), fontSize = 8.sp, fontWeight = FontWeight.Bold, color = previewSecondaryColor)
+                                        }
+                                    }
+
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Surface(shape = RoundedCornerShape(5.dp), color = pill2Color, modifier = Modifier.fillMaxWidth()) {
+                                            AutoTranslatedText(
+                                                text = "⊙ Entrega proyecto",
+                                                fontSize = 8.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Surface(shape = RoundedCornerShape(5.dp), color = pill1Color, modifier = Modifier.weight(1f)) {
+                                                AutoTranslatedText("Reunión", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+                                            }
+                                            Surface(shape = RoundedCornerShape(5.dp), color = pill3Color, modifier = Modifier.weight(1f)) {
+                                                AutoTranslatedText("⊙ Revisión", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = previewContainerColor,
+                                border = BorderStroke(1.dp, theme.surfaceBorder.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .weight(0.95f)
+                                    .height(166.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        AutoTranslatedText("Hoy", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = previewHeaderColor)
+                                        Surface(shape = RoundedCornerShape(50), color = previewAddPillColor) {
+                                            Text("+", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = previewAddIconColor, modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp))
+                                        }
+                                    }
+
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        val pColors = listOf(pill1Color, pill2Color, pill3Color)
+                                        val sampleItems = activeTasks.filter { !it.isCompleted }.take(3)
+                                        if (sampleItems.isEmpty()) {
+                                            listOf(
+                                                "Jornada de diseño" to pill3Color,
+                                                "Avance • 10:00 AM" to pill2Color,
+                                                "⊙ Presentación" to pill1Color
+                                            ).forEach { (txt, bg) ->
+                                                Surface(shape = RoundedCornerShape(8.dp), color = bg, modifier = Modifier.fillMaxWidth()) {
+                                                    AutoTranslatedText(txt, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
+                                                }
+                                            }
+                                        } else {
+                                            sampleItems.forEachIndexed { idx, task ->
+                                                Surface(shape = RoundedCornerShape(8.dp), color = pColors[idx % pColors.size], modifier = Modifier.fillMaxWidth()) {
+                                                    Text(task.title, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = { requestPinOrRefreshWidget(TodayWidgetProvider::class.java, "Agenda de Hoy (Píldoras)") },
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                            ) {
+                                AutoTranslatedText("1. Agenda Hoy", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                            FilledTonalButton(
+                                onClick = { requestPinOrRefreshWidget(MonthCalendarWidgetProvider::class.java, "Calendario Mensual Visual") },
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                            ) {
+                                AutoTranslatedText("2. Calendario", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                            FilledTonalButton(
+                                onClick = { requestPinOrRefreshWidget(FocusStreakWidgetProvider::class.java, "Enfoque y Racha Compacto") },
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                            ) {
+                                AutoTranslatedText("3. Enfoque #1", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.25f))
+
+                        // Idioma de la App (24 idiomas) + Notificaciones en el mismo bloque ordenado
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = theme.bgColor,
                             border = sectionBorder,
                             modifier = Modifier
@@ -886,7 +1707,7 @@ fun SettingsAndPreferencesTab(
                                 .clickable { showLanguageDropdownList = !showLanguageDropdownList }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -894,63 +1715,46 @@ fun SettingsAndPreferencesTab(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
-                                            .background(theme.secondaryAccent),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Language,
-                                            contentDescription = null,
-                                            tint = theme.primaryAccent,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
+                                    Icon(
+                                        imageVector = Icons.Default.Language,
+                                        contentDescription = null,
+                                        tint = theme.primaryAccent,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column {
                                         Text(
                                             text = strings.appLanguageTitle,
-                                            fontSize = 14.sp,
+                                            fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = theme.textPrimary
                                         )
                                         Text(
-                                            text = "Actual: ${currentLanguageObj.flagEmoji} ${currentLanguageObj.displayName} (${currentLanguageObj.code.uppercase()})",
-                                            fontSize = 12.sp,
+                                            text = "${currentLanguageObj.flagEmoji} ${currentLanguageObj.displayName} (${currentLanguageObj.code.uppercase()})",
+                                            fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = theme.primaryAccent
                                         )
                                     }
                                 }
 
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = theme.secondaryAccent
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = if (showLanguageDropdownList) "Ocultar" else "Lista (24)",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = theme.primaryAccent
-                                        )
-                                        Icon(
-                                            imageVector = if (showLanguageDropdownList) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                            contentDescription = null,
-                                            tint = theme.primaryAccent,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    AutoTranslatedText(
+                                        text = if (showLanguageDropdownList) "Ocultar" else "24 idiomas",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = theme.primaryAccent
+                                    )
+                                    Icon(
+                                        imageVector = if (showLanguageDropdownList) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = null,
+                                        tint = theme.primaryAccent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                 }
                             }
                         }
 
-                        // Carrusel horizontal compacto de 1 sola línea para cambio rápido sin ocupar espacio vertical
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(AppLanguage.entries) { lang ->
                                 val selected = currentLanguageObj == lang
@@ -977,7 +1781,6 @@ fun SettingsAndPreferencesTab(
                             }
                         }
 
-                        // Lista desplegable compacta con scroll propio cuando el usuario toca "Lista (24)"
                         if (showLanguageDropdownList) {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
@@ -990,27 +1793,15 @@ fun SettingsAndPreferencesTab(
                                         value = languageSearchQuery,
                                         onValueChange = { languageSearchQuery = it },
                                         placeholder = {
-                                            AutoTranslatedText("Buscar idioma...",
-                                                fontSize = 12.sp,
-                                                color = theme.textSecondary
-                                            )
+                                            AutoTranslatedText("Buscar idioma...", fontSize = 12.sp, color = theme.textSecondary)
                                         },
                                         leadingIcon = {
-                                            Icon(
-                                                Icons.Default.Search,
-                                                contentDescription = null,
-                                                tint = theme.primaryAccent,
-                                                modifier = Modifier.size(18.dp)
-                                            )
+                                            Icon(Icons.Default.Search, contentDescription = null, tint = theme.primaryAccent, modifier = Modifier.size(18.dp))
                                         },
                                         singleLine = true,
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.fillMaxWidth(),
-                                        colors = appTextFieldColors(
-                                            theme = theme,
-                                            accent = theme.primaryAccent,
-                                            containerColor = theme.cardColor
-                                        )
+                                        colors = appTextFieldColors(theme = theme, accent = theme.primaryAccent, containerColor = theme.cardColor)
                                     )
 
                                     Spacer(modifier = Modifier.height(8.dp))
@@ -1061,204 +1852,74 @@ fun SettingsAndPreferencesTab(
                                 }
                             }
                         }
-                    }
-                }
-            }
-        }
 
-        // ==================== BLOQUE 2: PERSONALIZACIÓN DEL ENTORNO Y BORDES ====================
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(theme.cornerRadiusDp.dp),
-                colors = CardDefaults.cardColors(containerColor = theme.cardColor),
-                border = sectionBorder,
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Column {
-                        Text(
-                            text = copy.environmentTitle,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = theme.primaryAccent
-                        )
-                        Text(
-                            text = copy.environmentSubtitle,
-                            fontSize = 12.sp,
-                            color = theme.textSecondary
-                        )
-                    }
+                        HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.25f))
 
-                    HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.3f))
-
-                    // A. Intensidad de los Bordes / Marcos (Nulo, Suave, Medio, Fuerte)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.BorderStyle,
-                                contentDescription = null,
-                                tint = theme.primaryAccent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = copy.borderTitle,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = theme.textPrimary
-                            )
-                        }
-
+                        // Notificaciones y Recordatorios
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            BorderStyleMode.entries.forEach { mode ->
-                                val selected = borderStyleMode == mode
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) theme.primaryAccent else theme.bgColor,
-                                    border = if (mode == BorderStyleMode.NONE && !selected) null else BorderStroke(
-                                        width = if (selected) 2.dp else 1.dp,
-                                        color = if (selected) theme.primaryAccent else theme.surfaceBorder.copy(alpha = 0.5f)
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { onSelectBorderStyleMode(mode) }
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Text(
-                                            text = copy.borderLabels.getValue(mode),
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = if (selected) Color.White else theme.textPrimary,
-                                            maxLines = 1
-                                        )
-                                        Text(
-                                            text = if (mode == BorderStyleMode.NONE) "0 dp" else "${mode.widthDp} dp",
-                                            fontSize = 9.sp,
-                                            color = if (selected) Color.White.copy(alpha = 0.85f) else theme.textSecondary
-                                        )
-                                    }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = if (notificationsEnabled)
+                                        Icons.Default.NotificationsActive
+                                    else Icons.Default.NotificationsOff,
+                                    contentDescription = null,
+                                    tint = theme.primaryAccent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = strings.notificationsTitle,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = theme.textPrimary
+                                    )
+                                    Text(
+                                        text = strings.notificationsSubtitle(notificationsEnabled),
+                                        fontSize = 11.sp,
+                                        color = theme.textSecondary
+                                    )
                                 }
                             }
-                        }
-                        Text(
-                            text = copy.borderDescriptions.getValue(borderStyleMode),
-                            fontSize = 11.sp,
-                            color = theme.textSecondary
-                        )
-                    }
 
-                    HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.3f))
-
-                    // B. Forma de Esquinas de Tarjetas (Recto Minimalista, Redondeado, Burbuja)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.RoundedCorner,
-                                contentDescription = null,
-                                tint = theme.primaryAccent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = copy.cornerTitle,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = theme.textPrimary
+                            Switch(
+                                checked = notificationsEnabled,
+                                onCheckedChange = { onToggleNotifications(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = theme.primaryAccent
+                                )
                             )
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            CornerStyleMode.entries.forEach { corner ->
-                                val selected = cornerStyleMode == corner
-                                Surface(
-                                    shape = RoundedCornerShape(corner.radiusDp.dp),
-                                    color = if (selected) theme.primaryAccent else theme.bgColor,
-                                    border = sectionBorder,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { onSelectCornerStyleMode(corner) }
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = copy.cornerLabels.getValue(corner),
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (selected) Color.White else theme.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                        if (notificationsEnabled) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        val sent = NotificationHelper.sendTestNotification(context, user.name)
+                                        if (!sent) {
+                                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        } else {
+                                            Toast.makeText(context, "¡Notificación enviada a la barra de estado!", Toast.LENGTH_SHORT).show()
+                                        }
+                                    } else {
+                                        NotificationHelper.sendTestNotification(context, user.name)
+                                        Toast.makeText(context, "¡Notificación enviada a la barra de estado!", Toast.LENGTH_SHORT).show()
                                     }
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.3f))
-
-                    // C. Densidad y Espaciado del Entorno (Compacto, Cómodo, Amplio)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.ViewAgenda,
-                                contentDescription = null,
-                                tint = theme.primaryAccent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = copy.densityTitle,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = theme.textPrimary
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            LayoutDensityMode.entries.forEach { density ->
-                                val selected = layoutDensityMode == density
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) theme.primaryAccent else theme.bgColor,
-                                    border = sectionBorder,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { onSelectLayoutDensityMode(density) }
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = copy.densityLabels.getValue(density),
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (selected) Color.White else theme.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(resolveSettingsCopy(copy.testNotification, copy.autoTranslate), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -1266,388 +1927,1575 @@ fun SettingsAndPreferencesTab(
             }
         }
 
-        // ==================== BLOQUE 3: CENTRO DE ACCESIBILIDAD EXPANDIDO (11 HERRAMIENTAS) ====================
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(theme.cornerRadiusDp.dp),
-                colors = CardDefaults.cardColors(containerColor = theme.cardColor),
-                border = sectionBorder,
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+        // ==================== SECCIÓN 4: CENTRO DE ACCESIBILIDAD (11 HERRAMIENTAS) ====================
+        if (selectedSectionTab == 0 || selectedSectionTab == 4) {
+            item {
+                val showAccDetails = selectedSectionTab == 4 || expandAccessibilityBlock
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(theme.cornerRadiusDp.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.cardColor),
+                    border = sectionBorder,
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(theme.secondaryAccent),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AccessibilityNew,
-                                contentDescription = null,
-                                tint = theme.primaryAccent,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = copy.accessibilityTitle,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = theme.primaryAccent
-                            )
-                            Text(
-                                text = copy.accessibilitySubtitle,
-                                fontSize = 12.sp,
-                                color = theme.textSecondary
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.3f))
-
-                    // 1 y 2. Modo para Daltónicos + Doble Codificación Visual (Compacto en Carrusel Horizontal)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.Visibility,
-                                contentDescription = null,
-                                tint = theme.primaryAccent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = copy.colorVisionTitle,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = theme.textPrimary
-                            )
-                        }
-
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(theme.bgColor)
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
+                                .clickable { expandAccessibilityBlock = !expandAccessibilityBlock },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            TaskColorChoices.forEach { choice ->
-                                val previewColor = adaptColorForColorblindMode(
-                                    choice.color,
-                                    colorblindMode
-                                )
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .clip(CircleShape)
-                                            .background(previewColor),
-                                        contentAlignment = Alignment.Center
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(theme.secondaryAccent),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AccessibilityNew,
+                                        contentDescription = null,
+                                        tint = theme.primaryAccent,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = resolveSettingsCopy(copy.accessibilityTitle, copy.autoTranslate),
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = theme.primaryAccent
+                                    )
+                                    AutoTranslatedTemplate(
+                                        "11 herramientas gratuitas • {0} activas",
+                                        activeAccessibilityCount.toString(),
+                                        fontSize = 11.sp,
+                                        color = theme.textSecondary
+                                    )
+                                }
+                            }
+
+                            if (selectedSectionTab == 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = theme.secondaryAccent
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = choice.symbol,
-                                            color = Color.White,
+                                        AutoTranslatedText(
+                                            text = if (showAccDetails) "Ocultar" else "Abrir",
                                             fontSize = 11.sp,
-                                            fontWeight = FontWeight.ExtraBold
+                                            fontWeight = FontWeight.Bold,
+                                            color = theme.primaryAccent
+                                        )
+                                        Icon(
+                                            imageVector = if (showAccDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                            contentDescription = null,
+                                            tint = theme.primaryAccent,
+                                            modifier = Modifier.size(16.dp)
                                         )
                                     }
-                                    Text(
-                                        text = choice.name.take(3),
-                                        fontSize = 9.sp,
+                                }
+                            }
+                        }
+
+                        if (showAccDetails) {
+                            HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.3f))
+
+                            // 1 y 2. Modo para Daltónicos + Símbolos Geométricos
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = resolveSettingsCopy(copy.colorVisionTitle, copy.autoTranslate),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.textPrimary
+                                )
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(theme.bgColor)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TaskColorChoices.forEach { choice ->
+                                        val previewColor = adaptColorForColorblindMode(choice.color, colorblindMode)
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .clip(CircleShape)
+                                                    .background(previewColor),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = choice.symbol,
+                                                    color = Color.White,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.ExtraBold
+                                                )
+                                            }
+                                            Text(
+                                                text = translatedUiString(choice.name).take(3),
+                                                fontSize = 9.sp,
+                                                color = theme.textSecondary
+                                            )
+                                        }
+                                    }
+                                }
+
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(ColorblindMode.entries) { mode ->
+                                        val isSelected = colorblindMode == mode
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isSelected) theme.primaryAccent else theme.bgColor,
+                                            border = sectionBorder,
+                                            modifier = Modifier
+                                                .width(170.dp)
+                                                .clickable { onSelectColorblindMode(mode) }
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    AutoTranslatedText(
+                                                        text = mode.labelEs,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isSelected) Color.White else theme.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    if (isSelected) {
+                                                        Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                                    }
+                                                }
+                                                AutoTranslatedText(
+                                                    text = mode.descriptionEs,
+                                                    fontSize = 10.sp,
+                                                    color = if (isSelected) Color.White.copy(alpha = 0.85f) else theme.textSecondary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.25f))
+
+                            // 3. Escalado Tipográfico (5 Niveles)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = resolveSettingsCopy(copy.typographyTitle, copy.autoTranslate),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.textPrimary
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(FontScaleMode.entries) { scaleOption ->
+                                        val selected = fontScaleMode == scaleOption
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (selected) theme.primaryAccent else theme.bgColor,
+                                            border = sectionBorder,
+                                            modifier = Modifier.clickable { onSelectFontScaleMode(scaleOption) }
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(vertical = 9.dp, horizontal = 12.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                AutoTranslatedText(
+                                                    text = scaleOption.labelEs,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (selected) Color.White else theme.textPrimary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.25f))
+
+                            // 4–11. Interruptores de accesibilidad
+                            AccessibilitySwitchItem(
+                                theme = theme,
+                                icon = Icons.Default.Contrast,
+                                title = resolveSettingsCopy(copy.accessibilityItems[0].first, copy.autoTranslate),
+                                subtitle = resolveSettingsCopy(copy.accessibilityItems[0].second, copy.autoTranslate),
+                                checked = highContrastEnabled,
+                                onCheckedChange = onToggleHighContrast
+                            )
+                            AccessibilitySwitchItem(
+                                theme = theme,
+                                icon = Icons.Default.FormatSize,
+                                title = resolveSettingsCopy(copy.accessibilityItems[1].first, copy.autoTranslate),
+                                subtitle = resolveSettingsCopy(copy.accessibilityItems[1].second, copy.autoTranslate),
+                                checked = dyslexiaFriendlyEnabled,
+                                onCheckedChange = onToggleDyslexiaFriendly
+                            )
+                            AccessibilitySwitchItem(
+                                theme = theme,
+                                icon = Icons.Default.PanTool,
+                                title = resolveSettingsCopy(copy.accessibilityItems[2].first, copy.autoTranslate),
+                                subtitle = resolveSettingsCopy(copy.accessibilityItems[2].second, copy.autoTranslate),
+                                checked = leftHandedMode,
+                                onCheckedChange = onToggleLeftHandedMode
+                            )
+                            AccessibilitySwitchItem(
+                                theme = theme,
+                                icon = Icons.Default.MotionPhotosOff,
+                                title = resolveSettingsCopy(copy.accessibilityItems[3].first, copy.autoTranslate),
+                                subtitle = resolveSettingsCopy(copy.accessibilityItems[3].second, copy.autoTranslate),
+                                checked = reduceMotion,
+                                onCheckedChange = onToggleReduceMotion
+                            )
+                            AccessibilitySwitchItem(
+                                theme = theme,
+                                icon = Icons.Default.TouchApp,
+                                title = resolveSettingsCopy(copy.accessibilityItems[4].first, copy.autoTranslate),
+                                subtitle = resolveSettingsCopy(copy.accessibilityItems[4].second, copy.autoTranslate),
+                                checked = largeTouchTargets,
+                                onCheckedChange = onToggleLargeTouchTargets
+                            )
+                            AccessibilitySwitchItem(
+                                theme = theme,
+                                icon = Icons.Default.SelfImprovement,
+                                title = resolveSettingsCopy(copy.accessibilityItems[5].first, copy.autoTranslate),
+                                subtitle = resolveSettingsCopy(copy.accessibilityItems[5].second, copy.autoTranslate),
+                                checked = zenFocusMode,
+                                onCheckedChange = onToggleZenFocusMode
+                            )
+                            AccessibilitySwitchItem(
+                                theme = theme,
+                                icon = Icons.Default.Vibration,
+                                title = resolveSettingsCopy(copy.accessibilityItems[6].first, copy.autoTranslate),
+                                subtitle = resolveSettingsCopy(copy.accessibilityItems[6].second, copy.autoTranslate),
+                                checked = hapticFeedbackEnabled,
+                                onCheckedChange = onToggleHapticFeedback
+                            )
+                            AccessibilitySwitchItem(
+                                theme = theme,
+                                icon = Icons.Default.VisibilityOff,
+                                title = resolveSettingsCopy(copy.accessibilityItems[7].first, copy.autoTranslate),
+                                subtitle = resolveSettingsCopy(copy.accessibilityItems[7].second, copy.autoTranslate),
+                                checked = privacyBlurMode,
+                                onCheckedChange = onTogglePrivacyBlur
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // ==================== SECCIÓN 4B: SENSORES DE MOVIMIENTO (AGITAR TELÉFONO) ====================
+        if (selectedSectionTab == 0 || selectedSectionTab == 5) {
+            item {
+                val hasAccelerometer = remember(context) { hasAccelerometerSensor(context) }
+                var draftCustomTitle by remember(shakeCustomQuickTaskTitle) {
+                    mutableStateOf(shakeCustomQuickTaskTitle)
+                }
+                var draftCustomCategory by remember(shakeCustomQuickTaskCategory) {
+                    mutableStateOf(shakeCustomQuickTaskCategory)
+                }
+                val isCustomTemplateSelected = shakeQuickTemplateId == ShakeSecondAction.CUSTOM_TEMPLATE_ID
+                val activeTemplatePreview = remember(shakeQuickTemplateId, draftCustomTitle, draftCustomCategory) {
+                    if (isCustomTemplateSelected) {
+                        val title = draftCustomTitle.trim().ifBlank { "Escribe tu tarea rápida personalizada" }
+                        "$title (${draftCustomCategory.ifBlank { "Personal" }})"
+                    } else {
+                        val tpl = QuickTaskTemplates.firstOrNull { it.id == shakeQuickTemplateId }
+                            ?: QuickTaskTemplates.first()
+                        "${tpl.defaultTitle} (${tpl.category})"
+                    }
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(theme.cornerRadiusDp.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.cardColor),
+                    border = sectionBorder,
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Vibration,
+                                    contentDescription = null,
+                                    tint = theme.primaryAccent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    AutoTranslatedText(
+                                        text = "Sensores de Movimiento (Agitar)",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = theme.primaryAccent
+                                    )
+                                    AutoTranslatedText(
+                                        text = if (hasAccelerometer)
+                                            "Acelerómetro detectado • Control rápido por gestos"
+                                        else
+                                            "Sin acelerómetro físico (usa el botón de prueba)",
+                                        fontSize = 11.sp,
+                                        color = if (hasAccelerometer) AccentGreen else theme.textSecondary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+
+                            Switch(
+                                checked = shakeSensorEnabled,
+                                onCheckedChange = onToggleShakeSensor,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = theme.primaryAccent
+                                )
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = theme.bgColor,
+                            border = sectionBorder,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                AutoTranslatedText(
+                                    text = "1er agitado (fuera de la ventana): Abre la ventana de Nueva Tarea.",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = theme.textPrimary
+                                )
+                                AutoTranslatedText(
+                                    text = "2do agitado (dentro de la ventana de tarea): Ejecuta la segunda función (por defecto, rellena tu tarea rápida).",
+                                    fontSize = 11.sp,
+                                    color = theme.textSecondary
+                                )
+                                AutoTranslatedText(
+                                    text = "3er agitado (con la tarea lista en la ventana): Guarda la tarea automáticamente y cierra la ventana.",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = theme.primaryAccent
+                                )
+                            }
+                        }
+
+                        if (shakeSensorEnabled) {
+                            // Sensibilidad del acelerómetro
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                AutoTranslatedText(
+                                    text = "Sensibilidad al agitar",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.textPrimary
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    ShakeSensitivity.entries.forEach { level ->
+                                        val isSelected = shakeSensitivity == level
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (isSelected) theme.primaryAccent else theme.bgColor,
+                                            border = if (isSelected) null else sectionBorder,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable { onSelectShakeSensitivity(level) }
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(vertical = 9.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                AutoTranslatedText(
+                                                    text = level.labelEs,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isSelected) Color.White else theme.textPrimary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.5f))
+
+                            // Segunda función configurable dentro de la ventana de tareas
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AutoTranslatedText(
+                                    text = "Segunda función (al agitar dentro de la ventana de tarea)",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.textPrimary
+                                )
+
+                                ShakeSecondAction.entries.forEach { actionOption ->
+                                    val selected = shakeSecondAction == actionOption
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) theme.primaryAccent.copy(alpha = 0.14f) else theme.bgColor,
+                                        border = BorderStroke(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = if (selected) theme.primaryAccent else theme.surfaceBorder
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onSelectShakeSecondAction(actionOption) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            RadioButton(
+                                                selected = selected,
+                                                onClick = { onSelectShakeSecondAction(actionOption) },
+                                                colors = RadioButtonDefaults.colors(
+                                                    selectedColor = theme.primaryAccent
+                                                )
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                AutoTranslatedText(
+                                                    text = actionOption.labelEs,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = theme.textPrimary
+                                                )
+                                                AutoTranslatedText(
+                                                    text = actionOption.descriptionEs,
+                                                    fontSize = 11.sp,
+                                                    color = theme.textSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Selector de la tarea rápida cuando la segunda función es poner o guardar tarea rápida
+                            if (shakeSecondAction == ShakeSecondAction.FILL_QUICK_TASK ||
+                                shakeSecondAction == ShakeSecondAction.AUTO_CREATE_QUICK_TASK
+                            ) {
+                                HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.5f))
+
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    AutoTranslatedText(
+                                        text = "Tarea rápida predeterminada al agitar la segunda vez",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = theme.textPrimary
+                                    )
+                                    AutoTranslatedTemplate(
+                                        "Seleccionada: {0}",
+                                        activeTemplatePreview,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = theme.primaryAccent
+                                    )
+
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        item(key = ShakeSecondAction.CUSTOM_TEMPLATE_ID) {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (isCustomTemplateSelected) theme.primaryAccent else theme.bgColor,
+                                                border = if (isCustomTemplateSelected) null else sectionBorder,
+                                                modifier = Modifier.clickable {
+                                                    onSelectShakeQuickTemplate(ShakeSecondAction.CUSTOM_TEMPLATE_ID)
+                                                }
+                                            ) {
+                                                AutoTranslatedText(
+                                                    text = "Personalizada",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isCustomTemplateSelected) Color.White else theme.textPrimary,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                                )
+                                            }
+                                        }
+                                        items(QuickTaskTemplates, key = { it.id }) { tpl ->
+                                            val isSelected = shakeQuickTemplateId == tpl.id
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (isSelected) theme.primaryAccent else theme.bgColor,
+                                                border = if (isSelected) null else sectionBorder,
+                                                modifier = Modifier.clickable {
+                                                    onSelectShakeQuickTemplate(tpl.id)
+                                                }
+                                            ) {
+                                                AutoTranslatedText(
+                                                    text = tpl.name,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isSelected) Color.White else theme.textPrimary,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (isCustomTemplateSelected) {
+                                        OutlinedTextField(
+                                            value = draftCustomTitle,
+                                            onValueChange = {
+                                                draftCustomTitle = it
+                                                onUpdateShakeCustomQuickTask(it, draftCustomCategory)
+                                            },
+                                            label = {
+                                                AutoTranslatedText(
+                                                    "Título de tu tarea rápida personalizada",
+                                                    color = theme.textSecondary
+                                                )
+                                            },
+                                            placeholder = {
+                                                Text(
+                                                    "Ej. Tomar agua y revisar pendientes",
+                                                    fontSize = 12.sp,
+                                                    color = theme.textSecondary
+                                                )
+                                            },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                            colors = appTextFieldColors(
+                                                theme = theme,
+                                                accent = theme.primaryAccent,
+                                                containerColor = theme.bgColor
+                                            )
+                                        )
+
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            items(BuiltInTaskCategories, key = { it }) { cat ->
+                                                val catSelected = draftCustomCategory == cat
+                                                FilterChip(
+                                                    selected = catSelected,
+                                                    onClick = {
+                                                        draftCustomCategory = cat
+                                                        onUpdateShakeCustomQuickTask(draftCustomTitle, cat)
+                                                    },
+                                                    label = {
+                                                        AutoTranslatedText(cat, fontSize = 11.sp)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = { onSimulatePhoneShake() },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, theme.primaryAccent)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Vibration,
+                                    contentDescription = null,
+                                    tint = theme.primaryAccent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                AutoTranslatedText(
+                                    text = "Probar agitado ahora (abrir ventana de tarea)",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.primaryAccent
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ==================== PANEL DOBLE: SENSOR DE LUZ AMBIENTAL (TYPE_LIGHT) ====================
+            item {
+                val hasLight = remember(context) { hasLightSensor(context) }
+                val luxDisplay = remember(liveAmbientLux) {
+                    val v = liveAmbientLux
+                    if (v == null) "Sin lectura" else "${v.toInt()} lx"
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(theme.cornerRadiusDp.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.cardColor),
+                    border = sectionBorder,
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.LightMode,
+                                    contentDescription = null,
+                                    tint = theme.primaryAccent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    AutoTranslatedText(
+                                        text = "Sensor de Luz Ambiental (Tema Automático)",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = theme.primaryAccent
+                                    )
+                                    AutoTranslatedText(
+                                        text = if (hasLight)
+                                            "Sensor TYPE_LIGHT detectado • Lectura en vivo: $luxDisplay"
+                                        else
+                                            "Sin sensor de luz físico en este dispositivo",
+                                        fontSize = 11.sp,
+                                        color = if (hasLight) AccentGreen else theme.textSecondary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+
+                            Switch(
+                                checked = autoLightThemeSensorEnabled,
+                                onCheckedChange = onToggleAutoLightThemeSensor,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = theme.primaryAccent
+                                )
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = theme.bgColor,
+                            border = sectionBorder,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    AutoTranslatedText(
+                                        text = "Cambia automáticamente entre Modo Oscuro y Modo Claro según la iluminación del lugar (con histéresis anti-parpadeo).",
+                                        fontSize = 11.sp,
                                         color = theme.textSecondary
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = theme.primaryAccent.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = luxDisplay,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = theme.primaryAccent,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                     )
                                 }
                             }
                         }
 
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(ColorblindMode.entries) { mode ->
-                                val isSelected = colorblindMode == mode
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) theme.primaryAccent else theme.bgColor,
-                                    border = sectionBorder,
-                                    modifier = Modifier
-                                        .width(175.dp)
-                                        .clickable { onSelectColorblindMode(mode) }
+                        if (autoLightThemeSensorEnabled) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                AutoTranslatedText(
+                                    text = "Umbral para activar Modo Oscuro",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.textPrimary
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                    LightSensorThreshold.entries.forEach { level ->
+                                        val selected = lightSensorThreshold == level
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (selected) theme.primaryAccent else theme.bgColor,
+                                            border = if (selected) null else sectionBorder,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable { onSelectLightSensorThreshold(level) }
                                         ) {
-                                            Text(
-                                                text = mode.labelEs,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (isSelected) Color.White else theme.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            if (isSelected) {
-                                                Icon(
-                                                    Icons.Default.Check,
-                                                    contentDescription = null,
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(16.dp)
+                                            Box(
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 9.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                AutoTranslatedText(
+                                                    text = level.labelEs,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (selected) Color.White else theme.textPrimary
                                                 )
                                             }
                                         }
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = mode.descriptionEs,
-                                            fontSize = 10.sp,
-                                            color = if (isSelected) Color.White.copy(alpha = 0.85f) else theme.textSecondary,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
                                     }
                                 }
                             }
                         }
                     }
+                }
+            }
 
-                    HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.3f))
+            // ==================== PANEL DOBLE: SENSOR DE PROXIMIDAD (TYPE_PROXIMITY) ====================
+            item {
+                val hasProximity = remember(context) { hasProximitySensor(context) }
 
-                    // 3. 5 Niveles de Escalado Tipográfico (90% a 145% Máximo Baja Visión)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.FormatSize,
-                                contentDescription = null,
-                                tint = theme.primaryAccent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                        text = copy.typographyTitle,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = theme.textPrimary
-                            )
-                        }
-
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(FontScaleMode.entries) { scaleOption ->
-                                val selected = fontScaleMode == scaleOption
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) theme.primaryAccent else theme.bgColor,
-                                    border = sectionBorder,
-                                    modifier = Modifier.clickable { onSelectFontScaleMode(scaleOption) }
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = scaleOption.labelEs,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (selected) Color.White else theme.textPrimary
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.3f))
-
-                    // 4. Modo de Alto Contraste
-                    AccessibilitySwitchItem(
-                        theme = theme,
-                        icon = Icons.Default.Contrast,
-                        title = copy.accessibilityItems[0].first,
-                        subtitle = copy.accessibilityItems[0].second,
-                        checked = highContrastEnabled,
-                        onCheckedChange = onToggleHighContrast
-                    )
-
-                    // 5. Modo Lectura Fácil / Dislexia
-                    AccessibilitySwitchItem(
-                        theme = theme,
-                        icon = Icons.Default.FormatSize,
-                        title = copy.accessibilityItems[1].first,
-                        subtitle = copy.accessibilityItems[1].second,
-                        checked = dyslexiaFriendlyEnabled,
-                        onCheckedChange = onToggleDyslexiaFriendly
-                    )
-
-                    // 6. Modo Zurdo / Una Sola Mano
-                    AccessibilitySwitchItem(
-                        theme = theme,
-                        icon = Icons.Default.PanTool,
-                        title = copy.accessibilityItems[2].first,
-                        subtitle = copy.accessibilityItems[2].second,
-                        checked = leftHandedMode,
-                        onCheckedChange = onToggleLeftHandedMode
-                    )
-
-                    // 7. Reducción de Movimiento / Fotosensibilidad
-                    AccessibilitySwitchItem(
-                        theme = theme,
-                        icon = Icons.Default.MotionPhotosOff,
-                        title = copy.accessibilityItems[3].first,
-                        subtitle = copy.accessibilityItems[3].second,
-                        checked = reduceMotion,
-                        onCheckedChange = onToggleReduceMotion
-                    )
-
-                    // 8. Objetivos Táctiles Ampliados / Accesibilidad Motora
-                    AccessibilitySwitchItem(
-                        theme = theme,
-                        icon = Icons.Default.TouchApp,
-                        title = copy.accessibilityItems[4].first,
-                        subtitle = copy.accessibilityItems[4].second,
-                        checked = largeTouchTargets,
-                        onCheckedChange = onToggleLargeTouchTargets
-                    )
-
-                    // 9. Modo Enfoque Zen / TDAH
-                    AccessibilitySwitchItem(
-                        theme = theme,
-                        icon = Icons.Default.SelfImprovement,
-                        title = copy.accessibilityItems[5].first,
-                        subtitle = copy.accessibilityItems[5].second,
-                        checked = zenFocusMode,
-                        onCheckedChange = onToggleZenFocusMode
-                    )
-
-                    // 10. Respuesta Háptica Táctil (Vibración Suave)
-                    AccessibilitySwitchItem(
-                        theme = theme,
-                        icon = Icons.Default.Vibration,
-                        title = copy.accessibilityItems[6].first,
-                        subtitle = copy.accessibilityItems[6].second,
-                        checked = hapticFeedbackEnabled,
-                        onCheckedChange = onToggleHapticFeedback
-                    )
-
-                    // 11. Modo Privacidad / Ocultar Títulos Sensibles
-                    AccessibilitySwitchItem(
-                        theme = theme,
-                        icon = Icons.Default.VisibilityOff,
-                        title = copy.accessibilityItems[7].first,
-                        subtitle = copy.accessibilityItems[7].second,
-                        checked = privacyBlurMode,
-                        onCheckedChange = onTogglePrivacyBlur
-                    )
-
-                    HorizontalDivider(color = theme.surfaceBorder.copy(alpha = 0.3f))
-
-                    // Botón para Restablecer la Configuración Predeterminada
-                    OutlinedButton(
-                        onClick = {
-                            onResetDefaultPreferences()
-                            Toast.makeText(
-                                context,
-                                strings.resetDefaultsDoneToast,
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        },
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(theme.cornerRadiusDp.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.cardColor),
+                    border = sectionBorder,
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.5.dp, DangerRed)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.RestartAlt,
-                            contentDescription = null,
-                            tint = DangerRed,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = strings.resetDefaultsButton,
-                            color = DangerRed,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PanTool,
+                                    contentDescription = null,
+                                    tint = theme.primaryAccent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    AutoTranslatedText(
+                                        text = "Sensor de Proximidad (Privacidad y Enfoque)",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = theme.primaryAccent
+                                    )
+                                    AutoTranslatedText(
+                                        text = if (hasProximity) {
+                                            val stateLabel = if (liveProximityNear) "Objeto cerca / Cubierto" else "Despejado"
+                                            "Sensor TYPE_PROXIMITY detectado • Estado: $stateLabel"
+                                        } else {
+                                            "Sin sensor de proximidad físico (usa el botón de prueba)"
+                                        },
+                                        fontSize = 11.sp,
+                                        color = if (hasProximity) AccentGreen else theme.textSecondary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+
+                            Switch(
+                                checked = proximitySensorEnabled,
+                                onCheckedChange = onToggleProximitySensor,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = theme.primaryAccent
+                                )
+                            )
+                        }
+
+                        if (proximitySensorEnabled) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AutoTranslatedText(
+                                    text = "Acción al pasar la mano o cubrir la parte superior del teléfono",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.textPrimary
+                                )
+
+                                ProximitySensorAction.entries.forEach { actionOption ->
+                                    val selected = proximitySensorAction == actionOption
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) theme.primaryAccent.copy(alpha = 0.14f) else theme.bgColor,
+                                        border = BorderStroke(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = if (selected) theme.primaryAccent else theme.surfaceBorder
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onSelectProximitySensorAction(actionOption) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            RadioButton(
+                                                selected = selected,
+                                                onClick = { onSelectProximitySensorAction(actionOption) },
+                                                colors = RadioButtonDefaults.colors(
+                                                    selectedColor = theme.primaryAccent
+                                                )
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                AutoTranslatedText(
+                                                    text = actionOption.labelEs,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = theme.textPrimary
+                                                )
+                                                AutoTranslatedText(
+                                                    text = actionOption.descriptionEs,
+                                                    fontSize = 11.sp,
+                                                    color = theme.textSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    onClick = { onSimulateProximityTrigger() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 44.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, theme.primaryAccent)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.VisibilityOff,
+                                        contentDescription = null,
+                                        tint = theme.primaryAccent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    AutoTranslatedText(
+                                        text = "Probar sensor de proximidad ahora",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = theme.primaryAccent
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // 5 Combinaciones con Blanco (Modo Claro)
+        // ==================== SECCIÓN 5: INFORMACIÓN Y RESTABLECIMIENTO ====================
         item {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "${strings.lightPalettesTitle} (5 Paletas)",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = theme.textPrimary
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(AvailableThemes.filter { !it.isDark }, key = { it.id }) { itemTheme ->
-                        ThemePreviewCard(
-                            itemTheme = itemTheme,
-                            isSelected = itemTheme.id == theme.id,
-                            onClick = { onSelectTheme(itemTheme.id) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // 5 Combinaciones con Negro AMOLED (Modo Oscuro)
-        item {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "${strings.darkPalettesTitle} (5 Paletas AMOLED)",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = theme.textPrimary
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(AvailableThemes.filter { it.isDark }, key = { it.id }) { itemTheme ->
-                        ThemePreviewCard(
-                            itemTheme = itemTheme,
-                            isSelected = itemTheme.id == theme.id,
-                            onClick = { onSelectTheme(itemTheme.id) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Botón para Cerrar Sesión / Cambiar Cuenta
-        item {
-            Button(
-                onClick = onLogout,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
+            Card(
+                modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(theme.cornerRadiusDp.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = theme.secondaryAccent)
+                colors = CardDefaults.cardColors(containerColor = theme.cardColor),
+                border = sectionBorder,
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
             ) {
-                Icon(Icons.Default.Person, contentDescription = null, tint = theme.primaryAccent)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = strings.switchOrLogoutButton,
-                    color = theme.primaryAccent,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                Icons.Default.WorkspacePremium,
+                                contentDescription = null,
+                                tint = theme.primaryAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                AutoTranslatedText(
+                                    text = "Todas las funciones están activas gratis",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.textPrimary
+                                )
+                                AutoTranslatedText(
+                                    text = "Sin cobros ni anuncios simulados",
+                                    fontSize = 11.sp,
+                                    color = theme.textSecondary
+                                )
+                            }
+                        }
+
+                        TextButton(onClick = { onOpenProPaywall("Compras y anuncios") }) {
+                            AutoTranslatedText("Ver detalle", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = theme.primaryAccent)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onResetDefaultPreferences()
+                                Toast.makeText(context, strings.resetDefaultsDoneToast, Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, DangerRed)
+                        ) {
+                            Icon(Icons.Default.RestartAlt, contentDescription = null, tint = DangerRed, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = strings.resetDefaultsButton,
+                                color = DangerRed,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
         }
+    }
+
+    if (showDataDisclosure) {
+        AlertDialog(
+            onDismissRequest = { showDataDisclosure = false },
+            containerColor = theme.cardColor,
+            title = {
+                AutoTranslatedText(
+                    text = "Datos y privacidad",
+                    fontWeight = FontWeight.ExtraBold,
+                    color = theme.textPrimary
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    listOf(
+                        "Los perfiles, correos, tareas, notas, recordatorios, PIN y fotos se guardan en el almacenamiento privado de este dispositivo. El PIN solo bloquea el cambio de perfil; no cifra los datos.",
+                        "Las contraseñas y PIN se guardan como verificadores derivados con sal, no como texto legible.",
+                        "Por defecto tus datos permanecen solo en este dispositivo. Si configuras voluntariamente un servidor HTTPS de sincronización, las tareas (sin rutas locales de fotos) se sincronizan mediante TLS y puedes cerrar sesión o eliminar tu cuenta remota desde Ajustes.",
+                        "Si activas recordatorios, Android puede mostrar el título y la prioridad de la tarea en una notificación.",
+                        "La traducción usa modelos de ML Kit descargados al dispositivo; el texto se traduce localmente y no se envía al servicio de traducción.",
+                        "Los archivos JSON solo se exportan si tú inicias la exportación y eliges dónde guardarlos.",
+                        "Los datos locales se conservan hasta que elimines el perfil o borres los datos de la app; los archivos exportados siguen donde los guardes.",
+                        "Puedes borrar un perfil local desde la pantalla de selección y eliminar tu cuenta remota desde el panel de sincronización HTTPS.",
+                        "Antes de distribuir la app, publica también una política de privacidad con el responsable legal, contacto y mercados de lanzamiento."
+                    ).forEach { disclosure ->
+                        AutoTranslatedText(
+                            text = "• $disclosure",
+                            fontSize = 13.sp,
+                            color = theme.textSecondary
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDataDisclosure = false }) {
+                    AutoTranslatedText("Cerrar", color = theme.primaryAccent, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    if (showGoogleLinkManualDialog) {
+        AlertDialog(
+            onDismissRequest = { showGoogleLinkManualDialog = false },
+            containerColor = theme.cardColor,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    GoogleBrandGIcon(modifier = Modifier.size(24.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
+                    AutoTranslatedText(
+                        text = "Vincular con Google",
+                        fontWeight = FontWeight.ExtraBold,
+                        color = theme.textPrimary
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AutoTranslatedText(
+                        text = "Ingresa tu correo de Google para vincular este perfil:",
+                        fontSize = 12.sp,
+                        color = theme.textSecondary
+                    )
+                    OutlinedTextField(
+                        value = draftGoogleLinkEmail,
+                        onValueChange = { draftGoogleLinkEmail = it },
+                        label = { AutoTranslatedText("Correo @gmail.com", color = theme.textSecondary) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = appTextFieldColors(theme = theme, accent = theme.primaryAccent, containerColor = theme.bgColor)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val raw = draftGoogleLinkEmail.trim().lowercase()
+                        val finalEmail = if (raw.isNotBlank() && !raw.contains("@")) "$raw@gmail.com" else raw
+                        if (finalEmail.isNotBlank() && finalEmail.contains("@")) {
+                            onLinkWithGoogle(finalEmail, null)
+                            syncRefreshTrigger++
+                            showGoogleLinkManualDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = theme.primaryAccent)
+                ) {
+                    AutoTranslatedText("Vincular", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGoogleLinkManualDialog = false }) {
+                    AutoTranslatedText("Cancelar", color = theme.textSecondary)
+                }
+            }
+        )
+    }
+
+    if (showSyncConfigDialog) {
+        var showAdvancedServerSection by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = { if (!isSyncBusy) showSyncConfigDialog = false },
+            containerColor = theme.cardColor,
+            title = {
+                AutoTranslatedText(
+                    text = "Sincronización con tu cuenta",
+                    fontWeight = FontWeight.ExtraBold,
+                    color = theme.textPrimary
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AutoTranslatedText(
+                        text = "Tus tareas siempre están guardadas en tu teléfono. Si conectas tu cuenta, se actualizarán automáticamente entre tus dispositivos cuando tengas internet.",
+                        fontSize = 12.sp,
+                        color = theme.textSecondary
+                    )
+
+                    // Interruptor simple de sincronización automática
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = theme.bgColor,
+                        border = sectionBorder
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                AutoTranslatedText(
+                                    text = "Sincronización automática",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.textPrimary
+                                )
+                                AutoTranslatedText(
+                                    text = "Actualiza tus tareas sola en segundo plano",
+                                    fontSize = 11.sp,
+                                    color = theme.textSecondary
+                                )
+                            }
+                            Switch(
+                                checked = syncSnapshot.autoSyncEnabled,
+                                onCheckedChange = { enabled ->
+                                    syncStore.setAutoSyncEnabled(user.id, enabled)
+                                    syncRefreshTrigger++
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = theme.primaryAccent
+                                )
+                            )
+                        }
+                    }
+
+                    if (!syncSnapshot.isAuthenticated) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = !isRemoteRegisterMode,
+                                onClick = { isRemoteRegisterMode = false },
+                                label = { AutoTranslatedText("Iniciar sesión", fontSize = 11.sp) }
+                            )
+                            FilterChip(
+                                selected = isRemoteRegisterMode,
+                                onClick = { isRemoteRegisterMode = true },
+                                label = { AutoTranslatedText("Crear cuenta", fontSize = 11.sp) }
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = draftServerUrl,
+                            onValueChange = {
+                                draftServerUrl = it
+                                syncFeedbackMessage = null
+                            },
+                            label = { AutoTranslatedText("IP de tu PC o URL del servidor (http:// o https://)", color = theme.textSecondary) },
+                            placeholder = { Text(TaskSyncClient.FALLBACK_PC_WIFI_URL, fontSize = 12.sp, color = theme.textSecondary) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = appTextFieldColors(theme = theme, accent = theme.primaryAccent, containerColor = theme.bgColor)
+                        )
+
+                        if (draftServerUrl.isNotBlank() && !draftServerUrl.trim().startsWith("https://", ignoreCase = true)) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                AutoTranslatedText(
+                                    text = "Aviso de seguridad: Estás usando una conexión HTTP sin HTTPS. La app permite el acceso libremente, pero usar HTTP sin cifrado puede tener riesgos de seguridad en redes públicas.",
+                                    fontSize = 11.sp,
+                                    color = theme.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                enabled = !isSyncBusy,
+                                onClick = {
+                                    isSyncBusy = true
+                                    syncFeedbackMessage = "Buscando PC en la red Wi-Fi..."
+                                    coroutineScope.launch {
+                                        val (foundUrl, msg) = TaskSyncClient.discoverLocalServer()
+                                        if (!foundUrl.isNullOrBlank()) {
+                                            draftServerUrl = foundUrl
+                                            syncStore.setServerUrl(user.id, foundUrl)
+                                            syncRefreshTrigger++
+                                        } else {
+                                            draftServerUrl = TaskSyncClient.FALLBACK_PC_WIFI_URL
+                                        }
+                                        syncFeedbackMessage = msg
+                                        isSyncBusy = false
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Buscar PC (Wi-Fi)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    draftServerUrl = "http://10.0.2.2:8080"
+                                    syncFeedbackMessage = null
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Emulador PC", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = draftRemoteEmail,
+                            onValueChange = { draftRemoteEmail = it },
+                            label = { AutoTranslatedText("Correo electrónico", color = theme.textSecondary) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = appTextFieldColors(theme = theme, accent = theme.primaryAccent, containerColor = theme.bgColor)
+                        )
+
+                        OutlinedTextField(
+                            value = draftRemotePassword,
+                            onValueChange = { draftRemotePassword = it },
+                            label = { AutoTranslatedText("Contraseña (mín. 4 caracteres)", color = theme.textSecondary) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = appTextFieldColors(theme = theme, accent = theme.primaryAccent, containerColor = theme.bgColor)
+                        )
+
+                        Button(
+                            onClick = {
+                                if (draftServerUrl.isBlank()) {
+                                    showAdvancedServerSection = true
+                                    syncFeedbackMessage = "Ingresa la IP de tu PC (ej. http://10.140.250.218:8080) o toca 'Mi PC (Wi-Fi)' para conectar con TodoListServer."
+                                } else if (!isSyncBusy) {
+                                    isSyncBusy = true
+                                    coroutineScope.launch {
+                                        val authRes = TaskSyncClient.authenticateRemote(
+                                            context = context,
+                                            userId = user.id,
+                                            serverUrl = draftServerUrl,
+                                            isRegister = isRemoteRegisterMode,
+                                            name = user.name,
+                                            email = draftRemoteEmail,
+                                            password = draftRemotePassword
+                                        )
+                                        draftRemotePassword = ""
+                                        if (authRes.success) {
+                                            val syncRes = TaskSyncClient.syncUserTasks(
+                                                context = context,
+                                                dbHelper = dbHelper,
+                                                userId = user.id
+                                            )
+                                            syncFeedbackMessage = syncRes.message
+                                            onTasksSynced()
+                                        } else {
+                                            syncFeedbackMessage = authRes.message
+                                        }
+                                        isSyncBusy = false
+                                        syncRefreshTrigger++
+                                    }
+                                }
+                            },
+                            enabled = !isSyncBusy,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.primaryAccent)
+                        ) {
+                            AutoTranslatedText(
+                                text = if (isRemoteRegisterMode) "Crear cuenta y conectar" else "Conectar mi cuenta",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    } else {
+                        AutoTranslatedTemplate(
+                            "Conectado como {0}",
+                            syncSnapshot.remoteEmail,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AccentGreen
+                        )
+
+                        Button(
+                            onClick = {
+                                if (!isSyncBusy) {
+                                    isSyncBusy = true
+                                    coroutineScope.launch {
+                                        val result = TaskSyncClient.syncUserTasks(
+                                            context = context,
+                                            dbHelper = dbHelper,
+                                            userId = user.id
+                                        )
+                                        isSyncBusy = false
+                                        syncFeedbackMessage = result.message
+                                        syncRefreshTrigger++
+                                        onTasksSynced()
+                                    }
+                                }
+                            },
+                            enabled = !isSyncBusy,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.primaryAccent)
+                        ) {
+                            AutoTranslatedText(
+                                text = if (isSyncBusy) "Actualizando..." else "Actualizar ahora",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (!isSyncBusy) {
+                                        isSyncBusy = true
+                                        coroutineScope.launch {
+                                            val res = TaskSyncClient.logoutRemote(context, user.id)
+                                            isSyncBusy = false
+                                            syncFeedbackMessage = res.message
+                                            syncRefreshTrigger++
+                                        }
+                                    }
+                                },
+                                enabled = !isSyncBusy,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                AutoTranslatedText("Desconectar cuenta", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+
+                            OutlinedButton(
+                                onClick = { showDeleteRemoteAccountConfirm = true },
+                                enabled = !isSyncBusy,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, DangerRed)
+                            ) {
+                                AutoTranslatedText("Eliminar cuenta en nube", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = DangerRed)
+                            }
+                        }
+                    }
+
+                    // Sección avanzada oculta por defecto para no confundir a usuarios normales
+                    TextButton(
+                        onClick = { showAdvancedServerSection = !showAdvancedServerSection },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        AutoTranslatedText(
+                            text = if (showAdvancedServerSection)
+                                "Ocultar opciones avanzadas ▲"
+                            else
+                                "Opciones avanzadas (Servidor propio) ▼",
+                            fontSize = 11.sp,
+                            color = theme.textSecondary
+                        )
+                    }
+
+                    if (showAdvancedServerSection) {
+                        OutlinedTextField(
+                            value = draftServerUrl,
+                            onValueChange = {
+                                draftServerUrl = it
+                                syncFeedbackMessage = null
+                            },
+                            label = { AutoTranslatedText("Dirección IP o URL del servidor (http:// o https://)", color = theme.textSecondary) },
+                            placeholder = { Text(TaskSyncClient.FALLBACK_PC_WIFI_URL, fontSize = 12.sp, color = theme.textSecondary) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = appTextFieldColors(theme = theme, accent = theme.primaryAccent, containerColor = theme.bgColor)
+                        )
+
+                        if (draftServerUrl.isNotBlank() && !draftServerUrl.trim().startsWith("https://", ignoreCase = true)) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                AutoTranslatedText(
+                                    text = "Aviso de seguridad: Conexión HTTP (sin HTTPS) habilitada. Usar HTTP sin cifrado puede tener riesgos si te conectas fuera de tu red local.",
+                                    fontSize = 11.sp,
+                                    color = theme.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (!isSyncBusy) {
+                                        isSyncBusy = true
+                                        coroutineScope.launch {
+                                            val res = TaskSyncClient.checkHealth(draftServerUrl)
+                                            isSyncBusy = false
+                                            syncFeedbackMessage = res.message
+                                            if (res.success) {
+                                                syncStore.setServerUrl(user.id, draftServerUrl)
+                                                syncRefreshTrigger++
+                                            }
+                                        }
+                                    }
+                                },
+                                enabled = !isSyncBusy,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                AutoTranslatedText("Probar conexión", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+
+                            if (syncSnapshot.serverUrl.isNotBlank() && !syncSnapshot.isAuthenticated) {
+                                TextButton(
+                                    onClick = {
+                                        syncStore.clearSessionForUser(user.id, clearServerUrl = true)
+                                        draftServerUrl = ""
+                                        syncFeedbackMessage = "Guardado solo en este teléfono."
+                                        syncRefreshTrigger++
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    AutoTranslatedText("Restablecer", fontSize = 11.sp, color = theme.textSecondary)
+                                }
+                            }
+                        }
+                    }
+
+                    if (!syncFeedbackMessage.isNullOrBlank()) {
+                        Text(
+                            text = syncFeedbackMessage.orEmpty(),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = theme.primaryAccent
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showSyncConfigDialog = false },
+                    enabled = !isSyncBusy
+                ) {
+                    AutoTranslatedText("Cerrar", color = theme.primaryAccent, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    if (showDeleteRemoteAccountConfirm) {
+        AlertDialog(
+            onDismissRequest = { if (!isSyncBusy) showDeleteRemoteAccountConfirm = false },
+            containerColor = theme.cardColor,
+            title = {
+                AutoTranslatedText(
+                    text = "Eliminar cuenta remota permanentemente",
+                    fontWeight = FontWeight.ExtraBold,
+                    color = DangerRed
+                )
+            },
+            text = {
+                AutoTranslatedText(
+                    text = "Se revocarán todas las sesiones y se eliminarán del servidor HTTP/HTTPS tu cuenta remota y todas tus tareas sincronizadas. Tus tareas locales en este dispositivo se conservarán en modo solo local.",
+                    fontSize = 13.sp,
+                    color = theme.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (!isSyncBusy) {
+                            isSyncBusy = true
+                            coroutineScope.launch {
+                                val res = TaskSyncClient.deleteRemoteAccount(
+                                    context = context,
+                                    dbHelper = dbHelper,
+                                    userId = user.id
+                                )
+                                isSyncBusy = false
+                                showDeleteRemoteAccountConfirm = false
+                                syncFeedbackMessage = res.message
+                                syncRefreshTrigger++
+                                onTasksSynced()
+                                Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
+                    enabled = !isSyncBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed)
+                ) {
+                    AutoTranslatedText("Eliminar del servidor", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteRemoteAccountConfirm = false },
+                    enabled = !isSyncBusy
+                ) {
+                    AutoTranslatedText("Cancelar", color = theme.textSecondary)
+                }
+            }
+        )
     }
 
     // Modal para configurar el PIN de 4 dígitos
@@ -1663,8 +3511,9 @@ fun SettingsAndPreferencesTab(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Este PIN se solicitará antes de abrir el perfil de ${user.name} desde la pantalla de selección de cuentas.",
+                    AutoTranslatedTemplate(
+                        "Este PIN se solicitará antes de abrir el perfil de {0} desde la pantalla de selección de cuentas.",
+                        user.name,
                         fontSize = 13.sp,
                         color = theme.textSecondary
                     )
@@ -1793,7 +3642,8 @@ internal data class SettingsTranslations(
     val accessibilitySubtitle: String,
     val colorVisionTitle: String,
     val typographyTitle: String,
-    val accessibilityItems: List<Pair<String, String>>
+    val accessibilityItems: List<Pair<String, String>>,
+    val autoTranslate: Boolean = false
 )
 
 internal fun settingsTranslations(language: AppLanguage): SettingsTranslations = when (language) {
@@ -1893,7 +3743,15 @@ internal fun settingsTranslations(language: AppLanguage): SettingsTranslations =
             "11. Privacy mode for public view" to "Hide task titles on the Summary screen"
         )
     )
-    else -> SettingsTranslations(
+    AppLanguage.ES -> spanishSettingsTranslations(autoTranslate = false)
+    AppLanguage.FR, AppLanguage.PT, AppLanguage.DE, AppLanguage.IT, AppLanguage.JA,
+    AppLanguage.KO, AppLanguage.RU, AppLanguage.AR, AppLanguage.HI, AppLanguage.TR,
+    AppLanguage.NL, AppLanguage.PL, AppLanguage.SV, AppLanguage.EL, AppLanguage.HE,
+    AppLanguage.VI, AppLanguage.TH, AppLanguage.ID, AppLanguage.UK, AppLanguage.CA ->
+        spanishSettingsTranslations(autoTranslate = true)
+}
+
+private fun spanishSettingsTranslations(autoTranslate: Boolean) = SettingsTranslations(
         testNotification = "Enviar notificación de prueba",
         environmentTitle = "Personalización de Entorno y Marcos",
         environmentSubtitle = "Ajusta la intensidad de los bordes, la forma de las tarjetas y la densidad visual para que tu entorno sea único",
@@ -1917,6 +3775,10 @@ internal fun settingsTranslations(language: AppLanguage): SettingsTranslations =
             "9. Modo Enfoque Zen / TDAH" to "Oculta elementos secundarios y muestra solo el Top 3 urgente",
             "10. Respuesta Háptica Táctil (Vibración)" to "Confirmación física al completar tareas y cambiar ajustes",
             "11. Modo Privacidad en Vista Pública" to "Enmascara los títulos de tus tareas en la pantalla de Resumen"
-        )
+        ),
+        autoTranslate = autoTranslate
     )
-}
+
+@Composable
+private fun resolveSettingsCopy(text: String, autoTranslate: Boolean): String =
+    if (autoTranslate) translatedUiString(text) else text
