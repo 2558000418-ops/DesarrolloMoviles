@@ -1,188 +1,63 @@
 package com.example.todolist.data
 
-import android.content.ContentValues
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
+import com.example.todolist.data.local.KairosRoomDatabase
+import com.example.todolist.data.local.SyncTombstoneEntity
+import com.example.todolist.data.local.TaskEntity
+import com.example.todolist.data.local.UserEntity
 import com.example.todolist.model.SubtaskItem
 import com.example.todolist.model.TaskPriority
 import com.example.todolist.model.TaskRecurrence
+import com.example.todolist.model.TaskSyncState
 import com.example.todolist.model.TodoTask
 import com.example.todolist.model.UserAccount
 import com.example.todolist.model.serializeSubtasks
 import com.example.todolist.ui.theme.TaskColorChoices
 import com.example.todolist.ui.theme.hexToColorTag
-import com.example.todolist.util.VoiceAndShareHelper
+import com.example.todolist.util.CredentialHasher
 import com.example.todolist.util.calculateNextRecurrenceDate
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import org.json.JSONObject
+import java.io.File
 import java.time.LocalDate
+import java.util.UUID
+
+data class OutgoingSyncChange(
+    val syncId: String,
+    val updatedAt: Long,
+    val deleted: Boolean,
+    val payload: JSONObject
+)
+
+data class IncomingSyncTask(
+    val syncId: String,
+    val updatedAt: Long,
+    val deleted: Boolean,
+    val payload: JSONObject
+)
 
 /**
- * Base de Datos Multiusuario SQLite (Versión 6) con migración idempotente en `users` y `tasks`.
- * Incluye soporte para Colaboración (`assignee`), Tablero Kanban, Adjuntos, Dependencias y PIN.
+ * Repositorio local multiusuario respaldado 100% por **Jetpack Room** ([KairosRoomDatabase]).
+ * Delega todas las lecturas, escrituras y transacciones a [com.example.todolist.data.local.UserDao],
+ * [com.example.todolist.data.local.TaskDao] y [com.example.todolist.data.local.SyncTombstoneDao].
  */
-class TodoDatabaseHelper(context: Context) :
-    SQLiteOpenHelper(context, "todo_multiuser_v3.db", null, 6) {
+class TodoDatabaseHelper(context: Context) {
 
-    override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL(
-            """
-            CREATE TABLE users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                email TEXT NOT NULL UNIQUE,
-                password TEXT NOT NULL,
-                theme_id INTEGER NOT NULL DEFAULT 0,
-                profile_image_path TEXT,
-                pin_code TEXT DEFAULT NULL
-            )
-            """.trimIndent()
-        )
+    private val applicationContext = context.applicationContext
+    val roomDatabase: KairosRoomDatabase = KairosRoomDatabase.getInstance(applicationContext)
+    private val userDao = roomDatabase.userDao()
+    private val taskDao = roomDatabase.taskDao()
+    private val tombstoneDao = roomDatabase.syncTombstoneDao()
 
-        db.execSQL(
-            """
-            CREATE TABLE tasks (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                title TEXT NOT NULL,
-                description TEXT NOT NULL,
-                category TEXT NOT NULL,
-                date TEXT NOT NULL DEFAULT '',
-                due_date TEXT NOT NULL DEFAULT '',
-                time TEXT NOT NULL,
-                day_index INTEGER NOT NULL,
-                is_completed INTEGER NOT NULL DEFAULT 0,
-                priority INTEGER NOT NULL DEFAULT 1,
-                recurrence TEXT NOT NULL DEFAULT 'NONE',
-                subtasks_json TEXT NOT NULL DEFAULT '',
-                is_pinned INTEGER NOT NULL DEFAULT 0,
-                sort_order INTEGER NOT NULL DEFAULT 0,
-                is_deleted INTEGER NOT NULL DEFAULT 0,
-                reminder_enabled INTEGER NOT NULL DEFAULT 0,
-                focus_minutes INTEGER NOT NULL DEFAULT 0,
-                color_tag INTEGER NOT NULL DEFAULT 0,
-                color_hex TEXT NOT NULL DEFAULT '#7C3AED',
-                assignee TEXT NOT NULL DEFAULT 'Solo a mí',
-                kanban_status INTEGER NOT NULL DEFAULT 0,
-                attachment_image_path TEXT DEFAULT NULL,
-                blocked_by_task_id INTEGER DEFAULT NULL,
-                completed_date TEXT DEFAULT NULL,
-                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-            )
-            """.trimIndent()
-        )
-    }
+    fun observeTasksForUser(userId: Int): Flow<List<TodoTask>> =
+        taskDao.observeTasksForUser(userId).map { list -> list.map { it.toTodoTask() } }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        ensureSchemaColumns(db)
-    }
+    fun getAllSavedUsers(): List<UserAccount> =
+        userDao.getAllUsers().map { it.toUserAccount() }
 
-    override fun onOpen(db: SQLiteDatabase) {
-        super.onOpen(db)
-        if (!db.isReadOnly) {
-            ensureSchemaColumns(db)
-        }
-    }
-
-    private fun ensureSchemaColumns(db: SQLiteDatabase) {
-        // 1. Verificar columnas de tabla `users`
-        val existingUserColumns = mutableSetOf<String>()
-        val userCursor = db.rawQuery("PRAGMA table_info(users)", null)
-        userCursor.use {
-            val nameIdx = it.getColumnIndex("name")
-            while (it.moveToNext()) {
-                if (nameIdx >= 0) existingUserColumns.add(it.getString(nameIdx).lowercase())
-            }
-        }
-        if (!existingUserColumns.contains("pin_code")) {
-            runCatching {
-                db.execSQL("ALTER TABLE users ADD COLUMN pin_code TEXT DEFAULT NULL")
-            }
-        }
-
-        // 2. Verificar columnas de tabla `tasks`
-        val existingTaskColumns = mutableSetOf<String>()
-        val taskCursor = db.rawQuery("PRAGMA table_info(tasks)", null)
-        taskCursor.use {
-            val nameIdx = it.getColumnIndex("name")
-            while (it.moveToNext()) {
-                if (nameIdx >= 0) existingTaskColumns.add(it.getString(nameIdx).lowercase())
-            }
-        }
-
-        fun addTaskColumnIfMissing(columnName: String, definition: String) {
-            if (!existingTaskColumns.contains(columnName.lowercase())) {
-                runCatching {
-                    db.execSQL("ALTER TABLE tasks ADD COLUMN $columnName $definition")
-                }
-            }
-        }
-
-        addTaskColumnIfMissing("date", "TEXT NOT NULL DEFAULT ''")
-        addTaskColumnIfMissing("due_date", "TEXT NOT NULL DEFAULT ''")
-        addTaskColumnIfMissing("priority", "INTEGER NOT NULL DEFAULT 1")
-        addTaskColumnIfMissing("recurrence", "TEXT NOT NULL DEFAULT 'NONE'")
-        addTaskColumnIfMissing("subtasks_json", "TEXT NOT NULL DEFAULT ''")
-        addTaskColumnIfMissing("is_pinned", "INTEGER NOT NULL DEFAULT 0")
-        addTaskColumnIfMissing("sort_order", "INTEGER NOT NULL DEFAULT 0")
-        addTaskColumnIfMissing("is_deleted", "INTEGER NOT NULL DEFAULT 0")
-        addTaskColumnIfMissing("reminder_enabled", "INTEGER NOT NULL DEFAULT 0")
-        addTaskColumnIfMissing("focus_minutes", "INTEGER NOT NULL DEFAULT 0")
-        addTaskColumnIfMissing("color_tag", "INTEGER NOT NULL DEFAULT 0")
-        addTaskColumnIfMissing("color_hex", "TEXT NOT NULL DEFAULT '#7C3AED'")
-        addTaskColumnIfMissing("assignee", "TEXT NOT NULL DEFAULT 'Solo a mí'")
-        addTaskColumnIfMissing("kanban_status", "INTEGER NOT NULL DEFAULT 0")
-        addTaskColumnIfMissing("attachment_image_path", "TEXT DEFAULT NULL")
-        addTaskColumnIfMissing("blocked_by_task_id", "INTEGER DEFAULT NULL")
-        addTaskColumnIfMissing("completed_date", "TEXT DEFAULT NULL")
-    }
-
-    fun getAllSavedUsers(): List<UserAccount> {
-        val list = mutableListOf<UserAccount>()
-        val db = readableDatabase
-        val cursor = db.rawQuery(
-            "SELECT id, name, email, password, theme_id, profile_image_path, pin_code FROM users ORDER BY id DESC",
-            null
-        )
-        cursor.use {
-            while (it.moveToNext()) {
-                list.add(
-                    UserAccount(
-                        id = it.getInt(0),
-                        name = it.getString(1),
-                        email = it.getString(2),
-                        password = it.getString(3),
-                        themeId = it.getInt(4),
-                        profileImagePath = if (it.isNull(5)) null else it.getString(5),
-                        pinCode = if (it.isNull(6)) null else it.getString(6)
-                    )
-                )
-            }
-        }
-        return list
-    }
-
-    fun getUserById(userId: Int): UserAccount? {
-        if (userId <= 0) return null
-        val db = readableDatabase
-        val cursor = db.rawQuery(
-            "SELECT id, name, email, password, theme_id, profile_image_path, pin_code FROM users WHERE id = ?",
-            arrayOf(userId.toString())
-        )
-        cursor.use {
-            if (it.moveToFirst()) {
-                return UserAccount(
-                    id = it.getInt(0),
-                    name = it.getString(1),
-                    email = it.getString(2),
-                    password = it.getString(3),
-                    themeId = it.getInt(4),
-                    profileImagePath = if (it.isNull(5)) null else it.getString(5),
-                    pinCode = if (it.isNull(6)) null else it.getString(6)
-                )
-            }
-        }
-        return null
-    }
+    fun getUserById(userId: Int): UserAccount? =
+        userDao.getUserById(userId)?.toUserAccount()
 
     fun registerUser(
         name: String,
@@ -190,32 +65,32 @@ class TodoDatabaseHelper(context: Context) :
         password: String,
         defaultThemeId: Int = 0
     ): UserAccount? {
-        val db = writableDatabase
         val cleanName = name.trim()
         val cleanEmail = email.trim().lowercase()
-        val hashedPassword = VoiceAndShareHelper.hashSha256(password)
-        val values = ContentValues().apply {
-            put("name", cleanName)
-            put("email", cleanEmail)
-            put("password", hashedPassword)
-            put("theme_id", defaultThemeId)
-        }
-        val newId = db.insert("users", null, values)
+        val hashedPassword = CredentialHasher.hash(password)
+        val newId = userDao.insertUser(
+            UserEntity(
+                name = cleanName,
+                email = cleanEmail,
+                password = hashedPassword,
+                themeId = defaultThemeId
+            )
+        )
         if (newId == -1L) return null
 
         val userIdInt = newId.toInt()
         val sampleSubtasks = serializeSubtasks(
             listOf(
-                SubtaskItem("1", "Probar Entrada Inteligente NLP con Voz (@Equipo)", true),
-                SubtaskItem("2", "Abrir Panel 'Mostrar' (Lista, Panel, Calendario, Matriz)", false),
-                SubtaskItem("3", "Sincronizar respaldo con Google Drive", false)
+                SubtaskItem("1", "Crear una tarea desde el botón de agregar", true),
+                SubtaskItem("2", "Probar las vistas disponibles", false),
+                SubtaskItem("3", "Exportar una copia JSON si deseas conservarla", false)
             )
         )
         insertTask(
             userId = userIdInt,
-            title = "Explorar Panel 'Mostrar', Kanban y NLP",
-            description = "Usa la barra superior de Creación Rápida con #Universidad !critica @Equipo o abre el panel 'Mostrar'.",
-            category = "Universidad",
+            title = "Revisar las funciones principales",
+            description = "Prueba crear, organizar y programar una tarea.",
+            category = "Personal",
             time = "10:00 AM",
             dayIndex = 1,
             dueDate = LocalDate.now().toString(),
@@ -229,9 +104,9 @@ class TodoDatabaseHelper(context: Context) :
         )
         insertTask(
             userId = userIdInt,
-            title = "Revisar el Calendario Mensual interactivo",
-            description = "Toca cualquier día marcado con barras de color en el Calendario para ver o editar sus tareas programadas.",
-            category = "Proyecto",
+            title = "Planificar la semana",
+            description = "Revisa tus tareas y fechas en el calendario.",
+            category = "Personal",
             time = "05:00 PM",
             dayIndex = 1,
             dueDate = LocalDate.now().toString(),
@@ -245,132 +120,160 @@ class TodoDatabaseHelper(context: Context) :
         return UserAccount(userIdInt, cleanName, cleanEmail, hashedPassword, defaultThemeId, null, null)
     }
 
-    fun loginUser(email: String, password: String): UserAccount? {
-        val db = readableDatabase
-        val cleanEmail = email.trim().lowercase()
-        val hashed = VoiceAndShareHelper.hashSha256(password)
-        val cursor = db.rawQuery(
-            "SELECT id, name, email, password, theme_id, profile_image_path, pin_code FROM users WHERE email = ? AND (password = ? OR password = ?)",
-            arrayOf(cleanEmail, hashed, password)
-        )
-        cursor.use {
-            if (it.moveToFirst()) {
-                return UserAccount(
-                    id = it.getInt(0),
-                    name = it.getString(1),
-                    email = it.getString(2),
-                    password = it.getString(3),
-                    themeId = it.getInt(4),
-                    profileImagePath = if (it.isNull(5)) null else it.getString(5),
-                    pinCode = if (it.isNull(6)) null else it.getString(6)
-                )
+    /** Creates a selectable local sample profile with no shared or guessable login credentials. */
+    fun registerLocalDemoProfile(name: String, defaultThemeId: Int = 0): UserAccount? {
+        val email = "local-profile-${UUID.randomUUID()}@local.invalid"
+        val oneTimeSecret = "${UUID.randomUUID()}${UUID.randomUUID()}"
+        return registerUser(name, email, oneTimeSecret, defaultThemeId)
+    }
+
+    /**
+     * Inicia sesión o crea automáticamente un perfil vinculado a una cuenta de Google seleccionada en el dispositivo.
+     */
+    fun loginOrRegisterGoogleUser(
+        googleEmail: String,
+        suggestedName: String? = null,
+        defaultThemeId: Int = 0
+    ): UserAccount? {
+        val cleanEmail = googleEmail.trim().lowercase()
+        if (cleanEmail.isBlank() || !cleanEmail.contains("@")) return null
+
+        val existing = userDao.getUserByEmail(cleanEmail)?.toUserAccount()
+        if (existing != null) {
+            if (!suggestedName.isNullOrBlank() && existing.name != suggestedName.trim()) {
+                val trimmed = suggestedName.trim()
+                userDao.updateName(existing.id, trimmed)
+                return existing.copy(name = trimmed)
             }
+            return existing
         }
-        return null
+
+        val derivedName = suggestedName?.trim()?.takeIf { it.isNotBlank() }
+            ?: deriveDisplayNameFromEmail(cleanEmail)
+        val generatedSecret = "${UUID.randomUUID()}${UUID.randomUUID()}"
+        return registerUser(
+            name = derivedName,
+            email = cleanEmail,
+            password = generatedSecret,
+            defaultThemeId = defaultThemeId
+        )
+    }
+
+    /**
+     * Vincula un perfil existente en el dispositivo con una cuenta de Google seleccionada.
+     */
+    fun linkExistingUserWithGoogle(
+        userId: Int,
+        googleEmail: String,
+        suggestedName: String? = null
+    ): UserAccount? {
+        val cleanEmail = googleEmail.trim().lowercase()
+        if (userId <= 0 || cleanEmail.isBlank() || !cleanEmail.contains("@")) return null
+
+        val otherId = userDao.findOtherUserIdByEmail(cleanEmail, userId)
+        if (otherId != null) {
+            return getUserById(otherId)
+        }
+
+        val current = getUserById(userId) ?: return null
+        val shouldReplaceName = !suggestedName.isNullOrBlank() ||
+            current.email.endsWith("@local.invalid")
+        val updatedName = when {
+            !suggestedName.isNullOrBlank() -> suggestedName.trim()
+            shouldReplaceName -> deriveDisplayNameFromEmail(cleanEmail)
+            else -> current.name
+        }
+
+        userDao.updateEmailAndName(userId, cleanEmail, updatedName)
+        return getUserById(userId)
+    }
+
+    private fun deriveDisplayNameFromEmail(email: String): String {
+        val localPart = email.substringBefore("@")
+            .replace('.', ' ')
+            .replace('_', ' ')
+            .replace('-', ' ')
+            .replace(Regex("\\d+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (localPart.isBlank()) return "Usuario Google"
+        return localPart.split(" ")
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { word ->
+                word.lowercase().replaceFirstChar { it.uppercase() }
+            }
+            .ifBlank { "Usuario Google" }
+    }
+
+    fun loginUser(email: String, password: String): UserAccount? {
+        val cleanEmail = email.trim().lowercase()
+        val found = userDao.getUserByEmail(cleanEmail) ?: return null
+        if (!CredentialHasher.verify(password, found.password)) return null
+
+        val securePassword = if (CredentialHasher.needsRehash(found.password)) {
+            CredentialHasher.hash(password).also { newHash ->
+                userDao.updatePasswordHash(found.id, newHash)
+            }
+        } else {
+            found.password
+        }
+
+        return found.copy(password = securePassword).toUserAccount()
     }
 
     fun updateUserTheme(userId: Int, themeId: Int) {
-        val db = writableDatabase
-        val values = ContentValues().apply {
-            put("theme_id", themeId)
-        }
-        db.update("users", values, "id = ?", arrayOf(userId.toString()))
+        userDao.updateTheme(userId, themeId)
     }
 
     fun updateUserProfileImage(userId: Int, imagePath: String?) {
-        val db = writableDatabase
-        val values = ContentValues().apply {
-            if (imagePath == null) putNull("profile_image_path")
-            else put("profile_image_path", imagePath)
-        }
-        db.update("users", values, "id = ?", arrayOf(userId.toString()))
+        val previousPath = userDao.getUserById(userId)?.profileImagePath
+        userDao.updateProfileImage(userId, imagePath)
+        previousPath?.takeIf { it != imagePath }?.let { deleteOwnedFilesIfUnreferenced(listOf(it)) }
     }
 
     fun updateUserPinCode(userId: Int, pinCode: String?) {
-        val db = writableDatabase
-        val values = ContentValues().apply {
-            if (pinCode.isNullOrBlank()) putNull("pin_code")
-            else put("pin_code", pinCode.trim())
-        }
-        db.update("users", values, "id = ?", arrayOf(userId.toString()))
+        val encodedPin = if (pinCode.isNullOrBlank()) null
+        else CredentialHasher.hash(pinCode.trim(), CredentialHasher.PIN_ITERATIONS)
+        userDao.updatePinCode(userId, encodedPin)
     }
 
     fun deleteUserAccount(userId: Int) {
-        val db = writableDatabase
-        db.delete("tasks", "user_id = ?", arrayOf(userId.toString()))
-        db.delete("users", "id = ?", arrayOf(userId.toString()))
+        val filesToDelete = mutableListOf<String>()
+        roomDatabase.runInTransaction {
+            userDao.getUserById(userId)?.profileImagePath?.let { filesToDelete += it }
+            taskDao.getTasksForUser(userId)
+                .mapNotNull { it.attachmentImagePath }
+                .forEach { filesToDelete += it }
+            tombstoneDao.deleteAllForUser(userId)
+            taskDao.deleteAllTasksForUser(userId)
+            userDao.deleteUserById(userId)
+        }
+        deleteOwnedFilesIfUnreferenced(filesToDelete)
+    }
+
+    private fun deleteOwnedFilesIfUnreferenced(paths: Collection<String>) {
+        val filesDirectory = applicationContext.filesDir.canonicalFile
+        paths.filter { it.isNotBlank() }.distinct().forEach { path ->
+            val file = runCatching { File(path).canonicalFile }.getOrNull() ?: return@forEach
+            if (file.parentFile != filesDirectory || !file.exists()) return@forEach
+            val referencedByUser = userDao.countUsersWithProfileImage(path) > 0
+            val referencedByTask = taskDao.countTasksWithAttachment(path) > 0
+            if (!referencedByUser && !referencedByTask) file.delete()
+        }
     }
 
     fun rescheduleOverdueTasksToToday(userId: Int): Int {
         val todayIso = LocalDate.now().toString()
-        val db = writableDatabase
-        val values = ContentValues().apply {
-            put("date", todayIso)
-            put("due_date", todayIso)
-        }
-        return db.update(
-            "tasks",
-            values,
-            "user_id = ? AND is_deleted = 0 AND is_completed = 0 AND due_date != '' AND due_date < ?",
-            arrayOf(userId.toString(), todayIso)
+        return taskDao.rescheduleOverdueTasksToToday(
+            userId = userId,
+            todayIso = todayIso,
+            updatedAt = System.currentTimeMillis(),
+            syncState = TaskSyncState.PENDING.code
         )
     }
 
-    fun getTasksForUser(userId: Int): List<TodoTask> {
-        val list = mutableListOf<TodoTask>()
-        val db = readableDatabase
-        val cursor = db.rawQuery(
-            """
-            SELECT id, user_id, title, description, category, time, day_index, is_completed,
-                   due_date, date, color_hex, priority, recurrence, subtasks_json,
-                   is_pinned, sort_order, is_deleted, reminder_enabled, focus_minutes, color_tag,
-                   assignee, kanban_status, attachment_image_path, blocked_by_task_id, completed_date
-            FROM tasks
-            WHERE user_id = ?
-            ORDER BY is_pinned DESC, sort_order ASC, priority DESC, id DESC
-            """.trimIndent(),
-            arrayOf(userId.toString())
-        )
-        cursor.use {
-            while (it.moveToNext()) {
-                val due = it.getString(8)?.ifBlank { it.getString(9) ?: "" } ?: ""
-                val hex = it.getString(10)?.ifBlank { "#7C3AED" } ?: "#7C3AED"
-                val completed = it.getInt(7) == 1
-                val assigneeVal = it.getString(20)?.ifBlank { "Solo a mí" } ?: "Solo a mí"
-                val rawKanban = it.getInt(21)
-                val syncedKanban = if (completed) 2 else rawKanban.coerceIn(0, 1)
-                list.add(
-                    TodoTask(
-                        id = it.getInt(0),
-                        userId = it.getInt(1),
-                        title = it.getString(2),
-                        description = it.getString(3),
-                        category = it.getString(4),
-                        time = it.getString(5),
-                        dayIndex = it.getInt(6),
-                        isCompleted = completed,
-                        dueDate = due,
-                        colorHex = hex,
-                        priority = it.getInt(11),
-                        recurrence = it.getString(12) ?: "NONE",
-                        subtasksJson = it.getString(13) ?: "",
-                        isPinned = it.getInt(14) == 1,
-                        sortOrder = it.getInt(15),
-                        isDeleted = it.getInt(16) == 1,
-                        reminderEnabled = it.getInt(17) == 1,
-                        focusMinutes = it.getInt(18),
-                        colorTag = it.getInt(19),
-                        assignee = assigneeVal,
-                        kanbanStatus = syncedKanban,
-                        attachmentImagePath = if (it.isNull(22)) null else it.getString(22),
-                        blockedByTaskId = if (it.isNull(23)) null else it.getInt(23),
-                        completedDate = if (it.isNull(24)) null else it.getString(24)
-                    )
-                )
-            }
-        }
-        return list
-    }
+    fun getTasksForUser(userId: Int): List<TodoTask> =
+        taskDao.getTasksForUser(userId).map { it.toTodoTask() }
 
     fun insertTask(
         userId: Int,
@@ -390,49 +293,59 @@ class TodoDatabaseHelper(context: Context) :
         assignee: String = "Solo a mí",
         kanbanStatus: Int = 0,
         attachmentImagePath: String? = null,
-        blockedByTaskId: Int? = null
+        blockedByTaskId: Int? = null,
+        syncId: String = UUID.randomUUID().toString(),
+        syncState: String = TaskSyncState.PENDING.code
     ): Long {
-        val db = writableDatabase
         val tag = hexToColorTag(colorHex)
         val cleanAssignee = assignee.trim().ifBlank { "Solo a mí" }
-        val values = ContentValues().apply {
-            put("user_id", userId)
-            put("title", title.trim())
-            put("description", description.trim().ifEmpty { "Sin notas adicionales." })
-            put("category", category)
-            put("time", time)
-            put("day_index", dayIndex)
-            put("date", dueDate)
-            put("due_date", dueDate)
-            put("color_hex", colorHex)
-            put("color_tag", tag)
-            put("priority", priority)
-            put("recurrence", recurrence)
-            put("subtasks_json", subtasksJson)
-            put("is_pinned", if (isPinned) 1 else 0)
-            put("sort_order", (System.currentTimeMillis() / 1000).toInt())
-            put("is_deleted", 0)
-            put("reminder_enabled", if (reminderEnabled) 1 else 0)
-            put("focus_minutes", focusMinutes)
-            put("assignee", cleanAssignee)
-            put("is_completed", if (kanbanStatus == 2) 1 else 0)
-            put("kanban_status", kanbanStatus.coerceIn(0, 2))
-            if (attachmentImagePath != null) put("attachment_image_path", attachmentImagePath)
-            if (blockedByTaskId != null) put("blocked_by_task_id", blockedByTaskId)
-            if (kanbanStatus == 2) put("completed_date", LocalDate.now().toString())
-        }
-        return db.insert("tasks", null, values)
+        val nowMillis = System.currentTimeMillis()
+        val clampedKanban = kanbanStatus.coerceIn(0, 2)
+        val isDone = clampedKanban == 2
+
+        val entity = TaskEntity(
+            userId = userId,
+            title = title.trim(),
+            description = description.trim().ifEmpty { "Sin notas adicionales." },
+            category = category,
+            date = dueDate,
+            dueDate = dueDate,
+            time = time,
+            dayIndex = dayIndex,
+            isCompleted = isDone,
+            priority = priority,
+            recurrence = recurrence,
+            subtasksJson = subtasksJson,
+            isPinned = isPinned,
+            sortOrder = (nowMillis / 1000).toInt(),
+            isDeleted = false,
+            reminderEnabled = reminderEnabled,
+            focusMinutes = focusMinutes,
+            colorTag = tag,
+            colorHex = colorHex,
+            assignee = cleanAssignee,
+            kanbanStatus = clampedKanban,
+            attachmentImagePath = attachmentImagePath,
+            blockedByTaskId = blockedByTaskId,
+            completedDate = if (isDone) LocalDate.now().toString() else null,
+            syncId = syncId.ifBlank { UUID.randomUUID().toString() },
+            updatedAt = nowMillis,
+            syncState = syncState,
+            deletedAt = null
+        )
+        return taskDao.insertTask(entity)
     }
 
     fun updateTaskCompletionWithRecurrence(task: TodoTask, isCompleted: Boolean): String? {
-        val db = writableDatabase
         val todayIso = LocalDate.now().toString()
-        val values = ContentValues().apply {
-            put("is_completed", if (isCompleted) 1 else 0)
-            put("kanban_status", if (isCompleted) 2 else 0)
-            if (isCompleted) put("completed_date", todayIso) else putNull("completed_date")
-        }
-        db.update("tasks", values, "id = ?", arrayOf(task.id.toString()))
+        taskDao.updateTaskCompletion(
+            taskId = task.id,
+            isCompleted = isCompleted,
+            kanbanStatus = if (isCompleted) 2 else 0,
+            completedDate = if (isCompleted) todayIso else null,
+            updatedAt = System.currentTimeMillis(),
+            syncState = TaskSyncState.PENDING.code
+        )
 
         if (isCompleted && task.recurrence != "NONE" && !task.isCompleted) {
             val baseDate = task.dueDate.ifBlank { todayIso }
@@ -464,71 +377,89 @@ class TodoDatabaseHelper(context: Context) :
     }
 
     fun updateTaskCompletion(taskId: Int, isCompleted: Boolean) {
-        val db = writableDatabase
-        val values = ContentValues().apply {
-            put("is_completed", if (isCompleted) 1 else 0)
-            put("kanban_status", if (isCompleted) 2 else 0)
-            if (isCompleted) put("completed_date", LocalDate.now().toString())
-            else putNull("completed_date")
-        }
-        db.update("tasks", values, "id = ?", arrayOf(taskId.toString()))
+        taskDao.updateTaskCompletion(
+            taskId = taskId,
+            isCompleted = isCompleted,
+            kanbanStatus = if (isCompleted) 2 else 0,
+            completedDate = if (isCompleted) LocalDate.now().toString() else null,
+            updatedAt = System.currentTimeMillis(),
+            syncState = TaskSyncState.PENDING.code
+        )
     }
 
     fun updateTaskKanbanStatus(taskId: Int, newStatus: Int) {
         val clamped = newStatus.coerceIn(0, 2)
         val isComp = clamped == 2
-        val values = ContentValues().apply {
-            put("kanban_status", clamped)
-            put("is_completed", if (isComp) 1 else 0)
-            if (isComp) put("completed_date", LocalDate.now().toString())
-            else putNull("completed_date")
-        }
-        writableDatabase.update("tasks", values, "id = ?", arrayOf(taskId.toString()))
+        taskDao.updateTaskCompletion(
+            taskId = taskId,
+            isCompleted = isComp,
+            kanbanStatus = clamped,
+            completedDate = if (isComp) LocalDate.now().toString() else null,
+            updatedAt = System.currentTimeMillis(),
+            syncState = TaskSyncState.PENDING.code
+        )
     }
 
     fun updateTaskAssignee(taskId: Int, assignee: String) {
         val clean = assignee.trim().ifBlank { "Solo a mí" }
-        val values = ContentValues().apply {
-            put("assignee", clean)
-        }
-        writableDatabase.update("tasks", values, "id = ?", arrayOf(taskId.toString()))
+        taskDao.updateTaskAssignee(
+            taskId = taskId,
+            assignee = clean,
+            updatedAt = System.currentTimeMillis(),
+            syncState = TaskSyncState.PENDING.code
+        )
     }
 
     fun updateTaskAttachment(taskId: Int, imagePath: String?) {
-        val values = ContentValues().apply {
-            if (imagePath.isNullOrBlank()) putNull("attachment_image_path")
-            else put("attachment_image_path", imagePath)
-        }
-        writableDatabase.update("tasks", values, "id = ?", arrayOf(taskId.toString()))
+        val previousPath = taskDao.getTaskById(taskId)?.attachmentImagePath
+        val normalized = imagePath?.takeIf { it.isNotBlank() }
+        taskDao.updateTaskAttachment(
+            taskId = taskId,
+            imagePath = normalized,
+            updatedAt = System.currentTimeMillis(),
+            syncState = TaskSyncState.PENDING.code
+        )
+        previousPath?.takeIf { it != normalized }?.let { deleteOwnedFilesIfUnreferenced(listOf(it)) }
     }
 
     fun updateTaskBlocker(taskId: Int, blockedByTaskId: Int?) {
-        val values = ContentValues().apply {
-            if (blockedByTaskId == null || blockedByTaskId <= 0) putNull("blocked_by_task_id")
-            else put("blocked_by_task_id", blockedByTaskId)
-        }
-        writableDatabase.update("tasks", values, "id = ?", arrayOf(taskId.toString()))
+        val cleanBlocker = blockedByTaskId?.takeIf { it > 0 }
+        taskDao.updateTaskBlocker(
+            taskId = taskId,
+            blockedByTaskId = cleanBlocker,
+            updatedAt = System.currentTimeMillis(),
+            syncState = TaskSyncState.PENDING.code
+        )
     }
 
     fun updateTaskSubtasks(taskId: Int, subtasksJson: String, autoCompleteTask: Boolean? = null) {
-        val db = writableDatabase
-        val values = ContentValues().apply {
-            put("subtasks_json", subtasksJson)
-            if (autoCompleteTask != null) {
-                put("is_completed", if (autoCompleteTask) 1 else 0)
-                put("kanban_status", if (autoCompleteTask) 2 else 0)
-                if (autoCompleteTask) put("completed_date", LocalDate.now().toString())
-            }
+        val now = System.currentTimeMillis()
+        if (autoCompleteTask != null) {
+            taskDao.updateTaskSubtasksWithCompletion(
+                taskId = taskId,
+                subtasksJson = subtasksJson,
+                isCompleted = autoCompleteTask,
+                kanbanStatus = if (autoCompleteTask) 2 else 0,
+                completedDate = if (autoCompleteTask) LocalDate.now().toString() else null,
+                updatedAt = now,
+                syncState = TaskSyncState.PENDING.code
+            )
+        } else {
+            taskDao.updateTaskSubtasks(
+                taskId = taskId,
+                subtasksJson = subtasksJson,
+                updatedAt = now,
+                syncState = TaskSyncState.PENDING.code
+            )
         }
-        db.update("tasks", values, "id = ?", arrayOf(taskId.toString()))
     }
 
     fun updateTaskPin(taskId: Int, isPinned: Boolean) {
-        writableDatabase.update(
-            "tasks",
-            ContentValues().apply { put("is_pinned", if (isPinned) 1 else 0) },
-            "id = ?",
-            arrayOf(taskId.toString())
+        taskDao.updateTaskPin(
+            taskId = taskId,
+            isPinned = isPinned,
+            updatedAt = System.currentTimeMillis(),
+            syncState = TaskSyncState.PENDING.code
         )
     }
 
@@ -543,51 +474,47 @@ class TodoDatabaseHelper(context: Context) :
         val item = reordered.removeAt(index)
         reordered.add(targetIndex, item)
 
-        val db = writableDatabase
-        reordered.forEachIndexed { idx, t ->
-            db.update(
-                "tasks",
-                ContentValues().apply { put("sort_order", idx + 1) },
-                "id = ?",
-                arrayOf(t.id.toString())
-            )
+        val nowMillis = System.currentTimeMillis()
+        roomDatabase.runInTransaction {
+            reordered.forEachIndexed { idx, t ->
+                taskDao.updateTaskSortOrder(
+                    taskId = t.id,
+                    sortOrder = idx + 1,
+                    updatedAt = nowMillis,
+                    syncState = TaskSyncState.PENDING.code
+                )
+            }
         }
     }
 
     fun addFocusMinutes(taskId: Int, currentMinutes: Int, addedMinutes: Int) {
         val total = (currentMinutes + addedMinutes).coerceAtLeast(0)
-        writableDatabase.update(
-            "tasks",
-            ContentValues().apply { put("focus_minutes", total) },
-            "id = ?",
-            arrayOf(taskId.toString())
+        taskDao.updateFocusMinutes(
+            taskId = taskId,
+            focusMinutes = total,
+            updatedAt = System.currentTimeMillis(),
+            syncState = TaskSyncState.PENDING.code
         )
     }
 
     fun updateTaskColor(taskId: Int, colorHex: String) {
         if (TaskColorChoices.none { it.hex.equals(colorHex, ignoreCase = true) }) return
-        val tag = hexToColorTag(colorHex)
-        writableDatabase.update(
-            "tasks",
-            ContentValues().apply {
-                put("color_hex", colorHex)
-                put("color_tag", tag)
-            },
-            "id = ?",
-            arrayOf(taskId.toString())
+        taskDao.updateTaskColor(
+            taskId = taskId,
+            colorHex = colorHex,
+            colorTag = hexToColorTag(colorHex),
+            updatedAt = System.currentTimeMillis(),
+            syncState = TaskSyncState.PENDING.code
         )
     }
 
     fun updateTaskSchedule(taskId: Int, dueDate: String, time: String) {
-        writableDatabase.update(
-            "tasks",
-            ContentValues().apply {
-                put("date", dueDate)
-                put("due_date", dueDate)
-                put("time", time)
-            },
-            "id = ?",
-            arrayOf(taskId.toString())
+        taskDao.updateTaskSchedule(
+            taskId = taskId,
+            dueDate = dueDate,
+            time = time,
+            updatedAt = System.currentTimeMillis(),
+            syncState = TaskSyncState.PENDING.code
         )
     }
 
@@ -611,68 +538,247 @@ class TodoDatabaseHelper(context: Context) :
     ) {
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return
-        val tag = hexToColorTag(colorHex)
-        val cleanAssignee = assignee.trim().ifBlank { "Solo a mí" }
-        writableDatabase.update(
-            "tasks",
-            ContentValues().apply {
-                put("title", cleanTitle)
-                put("description", description.trim().ifEmpty { "Sin notas adicionales." })
-                put("category", category)
-                put("date", dueDate)
-                put("due_date", dueDate)
-                put("time", time)
-                put("color_hex", colorHex)
-                put("color_tag", tag)
-                put("priority", priority)
-                put("recurrence", recurrence)
-                put("subtasks_json", subtasksJson)
-                put("is_pinned", if (isPinned) 1 else 0)
-                put("reminder_enabled", if (reminderEnabled) 1 else 0)
-                put("assignee", cleanAssignee)
-                if (kanbanStatus != null) {
-                    put("kanban_status", kanbanStatus.coerceIn(0, 2))
-                    put("is_completed", if (kanbanStatus == 2) 1 else 0)
-                }
-                if (attachmentImagePath == null) putNull("attachment_image_path")
-                else put("attachment_image_path", attachmentImagePath)
-                if (blockedByTaskId == null || blockedByTaskId <= 0) putNull("blocked_by_task_id")
-                else put("blocked_by_task_id", blockedByTaskId)
-            },
-            "id = ?",
-            arrayOf(taskId.toString())
+        val existing = taskDao.getTaskById(taskId) ?: return
+        val clampedKanban = kanbanStatus?.coerceIn(0, 2) ?: existing.kanbanStatus
+        val completed = if (kanbanStatus != null) clampedKanban == 2 else existing.isCompleted
+
+        taskDao.updateTask(
+            existing.copy(
+                title = cleanTitle,
+                description = description.trim().ifEmpty { "Sin notas adicionales." },
+                category = category,
+                date = dueDate,
+                dueDate = dueDate,
+                time = time,
+                colorHex = colorHex,
+                colorTag = hexToColorTag(colorHex),
+                priority = priority,
+                recurrence = recurrence,
+                subtasksJson = subtasksJson,
+                isPinned = isPinned,
+                reminderEnabled = reminderEnabled,
+                assignee = assignee.trim().ifBlank { "Solo a mí" },
+                kanbanStatus = clampedKanban,
+                isCompleted = completed,
+                completedDate = if (completed) existing.completedDate ?: LocalDate.now().toString() else null,
+                attachmentImagePath = attachmentImagePath,
+                blockedByTaskId = blockedByTaskId?.takeIf { it > 0 },
+                updatedAt = System.currentTimeMillis(),
+                syncState = TaskSyncState.PENDING.code
+            )
         )
     }
 
     fun softDeleteTask(taskId: Int) {
-        writableDatabase.update(
-            "tasks",
-            ContentValues().apply { put("is_deleted", 1) },
-            "id = ?",
-            arrayOf(taskId.toString())
+        taskDao.softDeleteTask(
+            taskId = taskId,
+            deletedAt = System.currentTimeMillis(),
+            syncState = TaskSyncState.PENDING.code
         )
     }
 
     fun restoreTaskFromTrash(taskId: Int) {
-        writableDatabase.update(
-            "tasks",
-            ContentValues().apply { put("is_deleted", 0) },
-            "id = ?",
-            arrayOf(taskId.toString())
+        taskDao.restoreTaskFromTrash(
+            taskId = taskId,
+            updatedAt = System.currentTimeMillis(),
+            syncState = TaskSyncState.PENDING.code
         )
     }
 
     fun deleteTaskPermanently(taskId: Int) {
-        val db = writableDatabase
-        db.delete("tasks", "id = ?", arrayOf(taskId.toString()))
+        val nowMillis = System.currentTimeMillis()
+        var attachmentPath: String? = null
+        roomDatabase.runInTransaction {
+            val task = taskDao.getTaskById(taskId)
+            if (task != null) {
+                attachmentPath = task.attachmentImagePath
+                if (task.syncId.isNotBlank()) {
+                    tombstoneDao.upsertTombstone(
+                        SyncTombstoneEntity(
+                            userId = task.userId,
+                            syncId = task.syncId,
+                            deletedAt = nowMillis
+                        )
+                    )
+                }
+                taskDao.deleteTaskById(taskId)
+            }
+        }
+        attachmentPath?.let { deleteOwnedFilesIfUnreferenced(listOf(it)) }
     }
 
     fun emptyTrashForUser(userId: Int) {
-        writableDatabase.delete(
-            "tasks",
-            "user_id = ? AND is_deleted = 1",
-            arrayOf(userId.toString())
-        )
+        val nowMillis = System.currentTimeMillis()
+        val attachmentPaths = mutableListOf<String>()
+        roomDatabase.runInTransaction {
+            taskDao.getDeletedTasksForUser(userId).forEach { task ->
+                task.attachmentImagePath?.let { attachmentPaths += it }
+                if (task.syncId.isNotBlank()) {
+                    tombstoneDao.upsertTombstone(
+                        SyncTombstoneEntity(
+                            userId = userId,
+                            syncId = task.syncId,
+                            deletedAt = nowMillis
+                        )
+                    )
+                }
+            }
+            taskDao.emptyTrashForUser(userId)
+        }
+        deleteOwnedFilesIfUnreferenced(attachmentPaths)
+    }
+
+    /**
+     * Obtiene un lote acotado de cambios locales pendientes y tombstones desde Room para enviar a `POST /v1/sync`.
+     * Nota de privacidad: Nunca incluye `attachmentImagePath` local en el payload de red.
+     */
+    fun getPendingSyncChanges(userId: Int, limit: Int = 200): List<OutgoingSyncChange> {
+        val changes = mutableListOf<OutgoingSyncChange>()
+
+        getTasksForUser(userId)
+            .filter { it.syncState != TaskSyncState.SYNCED.code && it.syncId.isNotBlank() }
+            .take(limit)
+            .forEach { task ->
+                val payload = JSONObject().apply {
+                    put("title", task.title)
+                    put("description", task.description)
+                    put("category", task.category)
+                    put("dueDate", task.dueDate)
+                    put("time", task.time)
+                    put("dayIndex", task.dayIndex)
+                    put("isCompleted", task.isCompleted)
+                    put("colorHex", task.colorHex)
+                    put("priority", task.priority)
+                    put("recurrence", task.recurrence)
+                    put("subtasksJson", task.subtasksJson)
+                    put("isPinned", task.isPinned)
+                    put("sortOrder", task.sortOrder)
+                    put("reminderEnabled", task.reminderEnabled)
+                    put("focusMinutes", task.focusMinutes)
+                    put("assignee", task.assignee)
+                    put("kanbanStatus", task.kanbanStatus)
+                    put("completedDate", task.completedDate ?: "")
+                }
+                changes += OutgoingSyncChange(
+                    syncId = task.syncId,
+                    updatedAt = task.updatedAt.coerceAtLeast(1L),
+                    deleted = task.isDeleted,
+                    payload = payload
+                )
+            }
+
+        val remaining = (limit - changes.size).coerceAtLeast(1)
+        tombstoneDao.getTombstonesForUser(userId, remaining).forEach { tomb ->
+            changes += OutgoingSyncChange(
+                syncId = tomb.syncId,
+                updatedAt = tomb.deletedAt.coerceAtLeast(1L),
+                deleted = true,
+                payload = JSONObject().put("deleted", true)
+            )
+        }
+        return changes
+    }
+
+    /**
+     * Aplica un lote de cambios remotos recibidos vía Retrofit en una sola transacción de Room por `sync_id`
+     * usando resolución determinista `last-write-wins` y confirma los `sync_id` y tombstones enviados.
+     */
+    fun applyRemoteSyncBatch(
+        userId: Int,
+        remoteTasks: List<IncomingSyncTask>,
+        confirmedSentSyncIds: List<String>
+    ): Int {
+        var appliedCount = 0
+        val orphanedAttachments = mutableListOf<String>()
+
+        roomDatabase.runInTransaction {
+            if (confirmedSentSyncIds.isNotEmpty()) {
+                confirmedSentSyncIds.forEach { syncId ->
+                    taskDao.updateSyncStateForSyncId(userId, syncId, TaskSyncState.SYNCED.code)
+                    tombstoneDao.deleteTombstone(userId, syncId)
+                }
+            }
+
+            remoteTasks.forEach { incoming ->
+                val existingLocal = taskDao.getTaskBySyncId(userId, incoming.syncId)
+
+                // Last-write-wins determinista: si la copia local es más reciente, se conserva.
+                if (existingLocal != null && existingLocal.updatedAt > incoming.updatedAt) {
+                    return@forEach
+                }
+
+                if (incoming.deleted) {
+                    if (existingLocal != null) {
+                        existingLocal.attachmentImagePath?.let { orphanedAttachments += it }
+                        taskDao.deleteTaskById(existingLocal.id)
+                        appliedCount++
+                    }
+                    tombstoneDao.deleteTombstone(userId, incoming.syncId)
+                } else {
+                    val p = incoming.payload
+                    val title = p.optString("title", "").trim()
+                    if (title.isEmpty()) return@forEach
+                    val colorHex = p.optString("colorHex", "#7C3AED").ifBlank { "#7C3AED" }
+                    val isComp = p.optBoolean("isCompleted", false)
+                    val kanban = p.optInt("kanbanStatus", if (isComp) 2 else 0).coerceIn(0, 2)
+                    val due = p.optString("dueDate", "")
+                    val compDate = p.optString("completedDate", "").takeIf { it.isNotBlank() }
+
+                    val updatedEntity = TaskEntity(
+                        id = existingLocal?.id ?: 0,
+                        userId = userId,
+                        title = title,
+                        description = p.optString("description", "Sin notas adicionales."),
+                        category = p.optString("category", "Personal").ifBlank { "Personal" },
+                        date = due,
+                        dueDate = due,
+                        time = p.optString("time", "10:00 AM").ifBlank { "10:00 AM" },
+                        dayIndex = p.optInt("dayIndex", 1),
+                        isCompleted = isComp || kanban == 2,
+                        priority = p.optInt("priority", 1).coerceIn(0, 3),
+                        recurrence = p.optString("recurrence", "NONE").ifBlank { "NONE" },
+                        subtasksJson = p.optString("subtasksJson", ""),
+                        isPinned = p.optBoolean("isPinned", false),
+                        sortOrder = p.optInt("sortOrder", 0),
+                        isDeleted = false,
+                        reminderEnabled = p.optBoolean("reminderEnabled", false),
+                        focusMinutes = p.optInt("focusMinutes", 0),
+                        colorTag = hexToColorTag(colorHex),
+                        colorHex = colorHex,
+                        assignee = p.optString("assignee", "Solo a mí").ifBlank { "Solo a mí" },
+                        kanbanStatus = kanban,
+                        attachmentImagePath = existingLocal?.attachmentImagePath,
+                        blockedByTaskId = existingLocal?.blockedByTaskId,
+                        completedDate = compDate,
+                        syncId = incoming.syncId,
+                        updatedAt = incoming.updatedAt,
+                        syncState = TaskSyncState.SYNCED.code,
+                        deletedAt = null
+                    )
+
+                    if (existingLocal != null) {
+                        taskDao.updateTask(updatedEntity)
+                    } else {
+                        taskDao.insertTask(updatedEntity)
+                    }
+                    appliedCount++
+                }
+            }
+        }
+
+        if (orphanedAttachments.isNotEmpty()) {
+            deleteOwnedFilesIfUnreferenced(orphanedAttachments)
+        }
+        return appliedCount
+    }
+
+    fun markTasksSyncState(userId: Int, syncIds: List<String>, stateCode: String) {
+        if (syncIds.isEmpty()) return
+        roomDatabase.runInTransaction {
+            syncIds.forEach { syncId ->
+                taskDao.updateSyncStateForSyncId(userId, syncId, stateCode)
+            }
+        }
     }
 
     fun importTasksFromBackupString(userId: Int, rawBackup: String): Int {
