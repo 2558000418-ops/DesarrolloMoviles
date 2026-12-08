@@ -17,6 +17,10 @@ import com.example.todolist.model.CornerStyleMode
 import com.example.todolist.model.FirstDayOfWeekMode
 import com.example.todolist.model.FontScaleMode
 import com.example.todolist.model.LayoutDensityMode
+import com.example.todolist.model.LightSensorThreshold
+import com.example.todolist.model.ProximitySensorAction
+import com.example.todolist.model.ShakeSecondAction
+import com.example.todolist.model.ShakeSensitivity
 import com.example.todolist.model.SubscriptionPlan
 import com.example.todolist.model.UserPreferencesState
 import com.example.todolist.ui.theme.AvailableThemes
@@ -30,7 +34,20 @@ val Context.userPreferencesDataStore: DataStore<Preferences> by preferencesDataS
     name = "todo_user_preferences"
 )
 
+data class FastBootSessionSnapshot(
+    val loggedInUserId: Int,
+    val explicitLogout: Boolean,
+    val themeId: Int,
+    val isDarkMode: Boolean,
+    val languageCode: String
+)
+
 class UserPreferencesRepository(private val context: Context) {
+
+    private val fastBootPrefs = context.getSharedPreferences(
+        FAST_BOOT_PREFS_NAME,
+        Context.MODE_PRIVATE
+    )
 
     private object PreferencesKeys {
         val LOGGED_IN_USER_ID = intPreferencesKey("logged_in_user_id")
@@ -59,9 +76,25 @@ class UserPreferencesRepository(private val context: Context) {
         val LAST_DRIVE_SYNC_MILLIS = longPreferencesKey("last_drive_sync_millis")
         val DRIVE_AUTO_BACKUP_ENABLED = booleanPreferencesKey("drive_auto_backup_enabled")
         val DEFAULT_REMINDER_TIME = stringPreferencesKey("default_reminder_time")
+        val SHAKE_SENSOR_ENABLED = booleanPreferencesKey("shake_sensor_enabled")
+        val SHAKE_SENSITIVITY = stringPreferencesKey("shake_sensitivity")
+        val SHAKE_SECOND_ACTION = stringPreferencesKey("shake_second_action")
+        val SHAKE_QUICK_TEMPLATE_ID = stringPreferencesKey("shake_quick_template_id")
+        val SHAKE_CUSTOM_QUICK_TASK_TITLE = stringPreferencesKey("shake_custom_quick_task_title")
+        val SHAKE_CUSTOM_QUICK_TASK_CATEGORY = stringPreferencesKey("shake_custom_quick_task_category")
+        val AUTO_LIGHT_THEME_SENSOR_ENABLED = booleanPreferencesKey("auto_light_theme_sensor_enabled")
+        val LIGHT_SENSOR_THRESHOLD = stringPreferencesKey("light_sensor_threshold")
+        val PROXIMITY_SENSOR_ENABLED = booleanPreferencesKey("proximity_sensor_enabled")
+        val PROXIMITY_SENSOR_ACTION = stringPreferencesKey("proximity_sensor_action")
     }
 
     companion object {
+        private const val FAST_BOOT_PREFS_NAME = "todo_fast_boot_cache"
+        private const val FAST_KEY_USER_ID = "fast_logged_in_user_id"
+        private const val FAST_KEY_EXPLICIT_LOGOUT = "fast_explicit_logout"
+        private const val FAST_KEY_THEME_ID = "fast_selected_theme_id"
+        private const val FAST_KEY_DARK_MODE = "fast_is_dark_mode"
+        private const val FAST_KEY_LANGUAGE = "fast_app_language"
         const val NO_USER_LOGGED_IN = -1
         const val DEFAULT_DARK_MODE = false
         const val DEFAULT_FOLLOW_SYSTEM_THEME = false
@@ -88,6 +121,16 @@ class UserPreferencesRepository(private val context: Context) {
         const val DEFAULT_LAST_DRIVE_SYNC_MILLIS = 0L
         const val DEFAULT_DRIVE_AUTO_BACKUP = true
         const val DEFAULT_REMINDER_TIME_VALUE = "09:00 AM"
+        const val DEFAULT_SHAKE_SENSOR_ENABLED = true
+        val DEFAULT_SHAKE_SENSITIVITY = ShakeSensitivity.MEDIUM.code
+        val DEFAULT_SHAKE_SECOND_ACTION = ShakeSecondAction.FILL_QUICK_TASK.code
+        const val DEFAULT_SHAKE_QUICK_TEMPLATE_ID = "personal_task"
+        const val DEFAULT_SHAKE_CUSTOM_TITLE = ""
+        const val DEFAULT_SHAKE_CUSTOM_CATEGORY = "Personal"
+        const val DEFAULT_AUTO_LIGHT_THEME_SENSOR_ENABLED = false
+        val DEFAULT_LIGHT_SENSOR_THRESHOLD = LightSensorThreshold.NORMAL.code
+        const val DEFAULT_PROXIMITY_SENSOR_ENABLED = false
+        val DEFAULT_PROXIMITY_SENSOR_ACTION = ProximitySensorAction.TOGGLE_PRIVACY_BLUR.code
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.userPreferencesDataStore.data
@@ -104,16 +147,28 @@ class UserPreferencesRepository(private val context: Context) {
             val isDark = preferences[PreferencesKeys.IS_DARK_MODE] ?: themePalette.isDark
             val syncedThemeId = resolveThemeIdForMode(themeId, isDark)
 
+            val loggedUserId = preferences[PreferencesKeys.LOGGED_IN_USER_ID] ?: NO_USER_LOGGED_IN
+            val langCode = preferences[PreferencesKeys.APP_LANGUAGE] ?: DEFAULT_LANGUAGE
+            if (!fastBootPrefs.contains(FAST_KEY_USER_ID) && loggedUserId != NO_USER_LOGGED_IN) {
+                fastBootPrefs.edit()
+                    .putInt(FAST_KEY_USER_ID, loggedUserId)
+                    .putBoolean(FAST_KEY_EXPLICIT_LOGOUT, false)
+                    .putInt(FAST_KEY_THEME_ID, syncedThemeId)
+                    .putBoolean(FAST_KEY_DARK_MODE, isDark)
+                    .putString(FAST_KEY_LANGUAGE, langCode)
+                    .apply()
+            }
+
             UserPreferencesState(
                 isLoaded = true,
-                loggedInUserId = preferences[PreferencesKeys.LOGGED_IN_USER_ID] ?: NO_USER_LOGGED_IN,
+                loggedInUserId = loggedUserId,
                 isDarkMode = isDark,
                 followSystemTheme = preferences[PreferencesKeys.FOLLOW_SYSTEM_THEME]
                     ?: DEFAULT_FOLLOW_SYSTEM_THEME,
                 themeId = syncedThemeId,
                 notificationsEnabled = preferences[PreferencesKeys.NOTIFICATIONS_ENABLED]
                     ?: DEFAULT_NOTIFICATIONS,
-                languageCode = preferences[PreferencesKeys.APP_LANGUAGE] ?: DEFAULT_LANGUAGE,
+                languageCode = langCode,
                 colorblindMode = ColorblindMode.fromCode(
                     preferences[PreferencesKeys.COLORBLIND_MODE] ?: DEFAULT_COLORBLIND_MODE
                 ),
@@ -159,12 +214,68 @@ class UserPreferencesRepository(private val context: Context) {
                 driveAutoBackupEnabled = preferences[PreferencesKeys.DRIVE_AUTO_BACKUP_ENABLED]
                     ?: DEFAULT_DRIVE_AUTO_BACKUP,
                 defaultReminderTime = preferences[PreferencesKeys.DEFAULT_REMINDER_TIME]
-                    ?: DEFAULT_REMINDER_TIME_VALUE
+                    ?: DEFAULT_REMINDER_TIME_VALUE,
+                shakeSensorEnabled = preferences[PreferencesKeys.SHAKE_SENSOR_ENABLED]
+                    ?: DEFAULT_SHAKE_SENSOR_ENABLED,
+                shakeSensitivity = ShakeSensitivity.fromCode(
+                    preferences[PreferencesKeys.SHAKE_SENSITIVITY] ?: DEFAULT_SHAKE_SENSITIVITY
+                ),
+                shakeSecondAction = ShakeSecondAction.fromCode(
+                    preferences[PreferencesKeys.SHAKE_SECOND_ACTION] ?: DEFAULT_SHAKE_SECOND_ACTION
+                ),
+                shakeQuickTemplateId = preferences[PreferencesKeys.SHAKE_QUICK_TEMPLATE_ID]
+                    ?: DEFAULT_SHAKE_QUICK_TEMPLATE_ID,
+                shakeCustomQuickTaskTitle = preferences[PreferencesKeys.SHAKE_CUSTOM_QUICK_TASK_TITLE]
+                    ?: DEFAULT_SHAKE_CUSTOM_TITLE,
+                shakeCustomQuickTaskCategory = preferences[PreferencesKeys.SHAKE_CUSTOM_QUICK_TASK_CATEGORY]
+                    ?: DEFAULT_SHAKE_CUSTOM_CATEGORY,
+                autoLightThemeSensorEnabled = preferences[PreferencesKeys.AUTO_LIGHT_THEME_SENSOR_ENABLED]
+                    ?: DEFAULT_AUTO_LIGHT_THEME_SENSOR_ENABLED,
+                lightSensorThreshold = LightSensorThreshold.fromCode(
+                    preferences[PreferencesKeys.LIGHT_SENSOR_THRESHOLD] ?: DEFAULT_LIGHT_SENSOR_THRESHOLD
+                ),
+                proximitySensorEnabled = preferences[PreferencesKeys.PROXIMITY_SENSOR_ENABLED]
+                    ?: DEFAULT_PROXIMITY_SENSOR_ENABLED,
+                proximitySensorAction = ProximitySensorAction.fromCode(
+                    preferences[PreferencesKeys.PROXIMITY_SENSOR_ACTION] ?: DEFAULT_PROXIMITY_SENSOR_ACTION
+                )
             )
         }
 
+    fun readFastBootSnapshot(): FastBootSessionSnapshot {
+        val rawThemeId = fastBootPrefs.getInt(FAST_KEY_THEME_ID, DEFAULT_THEME_ID)
+        val themePalette = AvailableThemes.find { it.id == rawThemeId } ?: AvailableThemes[0]
+        val isDark = fastBootPrefs.getBoolean(FAST_KEY_DARK_MODE, themePalette.isDark)
+        val syncedThemeId = resolveThemeIdForMode(rawThemeId, isDark)
+        return FastBootSessionSnapshot(
+            loggedInUserId = fastBootPrefs.getInt(FAST_KEY_USER_ID, NO_USER_LOGGED_IN),
+            explicitLogout = fastBootPrefs.getBoolean(FAST_KEY_EXPLICIT_LOGOUT, false),
+            themeId = syncedThemeId,
+            isDarkMode = isDark,
+            languageCode = fastBootPrefs.getString(FAST_KEY_LANGUAGE, DEFAULT_LANGUAGE) ?: DEFAULT_LANGUAGE
+        )
+    }
+
+    fun cacheSessionImmediately(userId: Int, userThemeId: Int) {
+        val palette = AvailableThemes.find { it.id == userThemeId } ?: AvailableThemes[0]
+        fastBootPrefs.edit()
+            .putInt(FAST_KEY_USER_ID, userId)
+            .putBoolean(FAST_KEY_EXPLICIT_LOGOUT, false)
+            .putInt(FAST_KEY_THEME_ID, palette.id)
+            .putBoolean(FAST_KEY_DARK_MODE, palette.isDark)
+            .apply()
+    }
+
+    fun clearSessionImmediately() {
+        fastBootPrefs.edit()
+            .putInt(FAST_KEY_USER_ID, NO_USER_LOGGED_IN)
+            .putBoolean(FAST_KEY_EXPLICIT_LOGOUT, true)
+            .apply()
+    }
+
     suspend fun saveUserSession(userId: Int, userThemeId: Int) {
         val palette = AvailableThemes.find { it.id == userThemeId } ?: AvailableThemes[0]
+        cacheSessionImmediately(userId, palette.id)
         context.userPreferencesDataStore.edit { preferences ->
             preferences[PreferencesKeys.LOGGED_IN_USER_ID] = userId
             preferences[PreferencesKeys.SELECTED_THEME_ID] = palette.id
@@ -173,6 +284,7 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun clearUserSession() {
+        clearSessionImmediately()
         context.userPreferencesDataStore.edit { preferences ->
             preferences[PreferencesKeys.LOGGED_IN_USER_ID] = NO_USER_LOGGED_IN
         }
@@ -182,6 +294,10 @@ class UserPreferencesRepository(private val context: Context) {
         context.userPreferencesDataStore.edit { preferences ->
             val currentThemeId = preferences[PreferencesKeys.SELECTED_THEME_ID] ?: DEFAULT_THEME_ID
             val targetThemeId = resolveThemeIdForMode(currentThemeId, isDark)
+            fastBootPrefs.edit()
+                .putBoolean(FAST_KEY_DARK_MODE, isDark)
+                .putInt(FAST_KEY_THEME_ID, targetThemeId)
+                .apply()
             preferences[PreferencesKeys.FOLLOW_SYSTEM_THEME] = false
             preferences[PreferencesKeys.IS_DARK_MODE] = isDark
             preferences[PreferencesKeys.SELECTED_THEME_ID] = targetThemeId
@@ -194,6 +310,10 @@ class UserPreferencesRepository(private val context: Context) {
             if (followSystem) {
                 val currentThemeId = preferences[PreferencesKeys.SELECTED_THEME_ID] ?: DEFAULT_THEME_ID
                 val targetThemeId = resolveThemeIdForMode(currentThemeId, currentSystemDark)
+                fastBootPrefs.edit()
+                    .putBoolean(FAST_KEY_DARK_MODE, currentSystemDark)
+                    .putInt(FAST_KEY_THEME_ID, targetThemeId)
+                    .apply()
                 preferences[PreferencesKeys.IS_DARK_MODE] = currentSystemDark
                 preferences[PreferencesKeys.SELECTED_THEME_ID] = targetThemeId
             }
@@ -202,6 +322,10 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setThemePalette(themeId: Int) {
         val palette = AvailableThemes.find { it.id == themeId } ?: AvailableThemes[0]
+        fastBootPrefs.edit()
+            .putInt(FAST_KEY_THEME_ID, palette.id)
+            .putBoolean(FAST_KEY_DARK_MODE, palette.isDark)
+            .apply()
         context.userPreferencesDataStore.edit { preferences ->
             preferences[PreferencesKeys.SELECTED_THEME_ID] = palette.id
             preferences[PreferencesKeys.IS_DARK_MODE] = palette.isDark
@@ -215,6 +339,7 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setLanguage(languageCode: String) {
+        fastBootPrefs.edit().putString(FAST_KEY_LANGUAGE, languageCode).apply()
         context.userPreferencesDataStore.edit { preferences ->
             preferences[PreferencesKeys.APP_LANGUAGE] = languageCode
         }
@@ -343,6 +468,61 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setShakeSensorEnabled(enabled: Boolean) {
+        context.userPreferencesDataStore.edit { preferences ->
+            preferences[PreferencesKeys.SHAKE_SENSOR_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setShakeSensitivity(sensitivity: ShakeSensitivity) {
+        context.userPreferencesDataStore.edit { preferences ->
+            preferences[PreferencesKeys.SHAKE_SENSITIVITY] = sensitivity.code
+        }
+    }
+
+    suspend fun setShakeSecondAction(action: ShakeSecondAction) {
+        context.userPreferencesDataStore.edit { preferences ->
+            preferences[PreferencesKeys.SHAKE_SECOND_ACTION] = action.code
+        }
+    }
+
+    suspend fun setShakeQuickTemplateId(templateId: String) {
+        context.userPreferencesDataStore.edit { preferences ->
+            preferences[PreferencesKeys.SHAKE_QUICK_TEMPLATE_ID] = templateId
+        }
+    }
+
+    suspend fun setShakeCustomQuickTask(title: String, category: String) {
+        context.userPreferencesDataStore.edit { preferences ->
+            preferences[PreferencesKeys.SHAKE_CUSTOM_QUICK_TASK_TITLE] = title.trim()
+            preferences[PreferencesKeys.SHAKE_CUSTOM_QUICK_TASK_CATEGORY] = category.trim().ifBlank { "Personal" }
+        }
+    }
+
+    suspend fun setAutoLightThemeSensorEnabled(enabled: Boolean) {
+        context.userPreferencesDataStore.edit { preferences ->
+            preferences[PreferencesKeys.AUTO_LIGHT_THEME_SENSOR_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setLightSensorThreshold(threshold: LightSensorThreshold) {
+        context.userPreferencesDataStore.edit { preferences ->
+            preferences[PreferencesKeys.LIGHT_SENSOR_THRESHOLD] = threshold.code
+        }
+    }
+
+    suspend fun setProximitySensorEnabled(enabled: Boolean) {
+        context.userPreferencesDataStore.edit { preferences ->
+            preferences[PreferencesKeys.PROXIMITY_SENSOR_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setProximitySensorAction(action: ProximitySensorAction) {
+        context.userPreferencesDataStore.edit { preferences ->
+            preferences[PreferencesKeys.PROXIMITY_SENSOR_ACTION] = action.code
+        }
+    }
+
     suspend fun resetToDefaultPreferences() {
         context.userPreferencesDataStore.edit { preferences ->
             preferences[PreferencesKeys.IS_DARK_MODE] = DEFAULT_DARK_MODE
@@ -365,6 +545,16 @@ class UserPreferencesRepository(private val context: Context) {
             preferences[PreferencesKeys.PRIVACY_BLUR_MODE] = DEFAULT_PRIVACY_BLUR
             preferences[PreferencesKeys.FIRST_DAY_OF_WEEK] = DEFAULT_FIRST_DAY_OF_WEEK
             preferences[PreferencesKeys.DEFAULT_REMINDER_TIME] = DEFAULT_REMINDER_TIME_VALUE
+            preferences[PreferencesKeys.SHAKE_SENSOR_ENABLED] = DEFAULT_SHAKE_SENSOR_ENABLED
+            preferences[PreferencesKeys.SHAKE_SENSITIVITY] = DEFAULT_SHAKE_SENSITIVITY
+            preferences[PreferencesKeys.SHAKE_SECOND_ACTION] = DEFAULT_SHAKE_SECOND_ACTION
+            preferences[PreferencesKeys.SHAKE_QUICK_TEMPLATE_ID] = DEFAULT_SHAKE_QUICK_TEMPLATE_ID
+            preferences[PreferencesKeys.SHAKE_CUSTOM_QUICK_TASK_TITLE] = DEFAULT_SHAKE_CUSTOM_TITLE
+            preferences[PreferencesKeys.SHAKE_CUSTOM_QUICK_TASK_CATEGORY] = DEFAULT_SHAKE_CUSTOM_CATEGORY
+            preferences[PreferencesKeys.AUTO_LIGHT_THEME_SENSOR_ENABLED] = DEFAULT_AUTO_LIGHT_THEME_SENSOR_ENABLED
+            preferences[PreferencesKeys.LIGHT_SENSOR_THRESHOLD] = DEFAULT_LIGHT_SENSOR_THRESHOLD
+            preferences[PreferencesKeys.PROXIMITY_SENSOR_ENABLED] = DEFAULT_PROXIMITY_SENSOR_ENABLED
+            preferences[PreferencesKeys.PROXIMITY_SENSOR_ACTION] = DEFAULT_PROXIMITY_SENSOR_ACTION
         }
     }
 }
